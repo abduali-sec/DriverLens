@@ -1,0 +1,20 @@
+# Security Policy
+
+## Scope
+
+DriverLens is a local, read-only diagnostic tool. It reads Linux sysfs and, when available, queries the current boot's kernel journal through `journalctl`.
+
+## Reporting a problem
+
+Please report suspected vulnerabilities privately through GitHub's security advisory feature if it is enabled for this repository. Otherwise, open a minimal issue that does not include private logs, serial numbers, MAC addresses, or other identifying data.
+
+## Data handling
+
+- No telemetry or network upload is implemented.
+- JSON reports may include PCI/USB hardware IDs and driver names.
+- Saved reports use mode `0600` on supported POSIX filesystems.
+- Review reports before sharing them.
+
+## Safe operation
+
+Do not run as root for normal scans. DriverLens does not load, unload, bind, or blacklist drivers and does not modify the operating system.
