@@ -1,3 +1,3 @@
-"""DriverLens: read-only Linux driver diagnostics."""
+"""DriverLens: lightweight, read-only Linux driver diagnostics."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

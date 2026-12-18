@@ -1,7 +1,8 @@
-"""Read-only Linux driver and firmware diagnostics built on sysfs."""
+"""Read-only Linux hardware, driver and firmware diagnostics."""
 from __future__ import annotations
 
 import datetime as _dt
+import html
 import os
 import platform
 import re
@@ -12,24 +13,13 @@ from typing import Any, Iterable
 
 
 PCI_CLASS_NAMES = {
-    "01": "Storage controller",
-    "02": "Network controller",
-    "03": "Display controller",
-    "04": "Multimedia controller",
-    "05": "Memory controller",
-    "06": "Bridge",
-    "07": "Communication controller",
-    "08": "System peripheral",
-    "09": "Input device controller",
-    "0a": "Docking station",
-    "0b": "Processor",
-    "0c": "Serial bus controller",
-    "0d": "Wireless controller",
-    "0e": "Intelligent controller",
-    "10": "Encryption controller",
+    "01": "Storage controller", "02": "Network controller", "03": "Display controller",
+    "04": "Multimedia controller", "05": "Memory controller", "06": "Bridge",
+    "07": "Communication controller", "08": "System peripheral", "09": "Input device controller",
+    "0a": "Docking station", "0b": "Processor", "0c": "Serial bus controller",
+    "0d": "Wireless controller", "0e": "Intelligent controller", "10": "Encryption controller",
     "11": "Signal processing controller",
 }
-
 FIRMWARE_FAILURE = re.compile(
     r"(?:failed to load firmware|failed to load .*firmware|direct firmware load.*failed|"
     r"firmware.*(?:not found|failed)|request_firmware.*failed)", re.IGNORECASE
@@ -38,6 +28,7 @@ DRIVER_FAILURE = re.compile(
     r"(?:probe of .+ failed|failed to probe|probe.*failed with error|"
     r"unable to enumerate USB device|device descriptor read/.+error)", re.IGNORECASE
 )
+SAFE_MODULE_NAME = re.compile(r"^[A-Za-z0-9_+.-]{1,128}$")
 
 
 def _read(path: Path, default: str = "") -> str:
@@ -47,15 +38,56 @@ def _read(path: Path, default: str = "") -> str:
         return default
 
 
-def _driver_name(device_path: Path) -> str | None:
-    """Return a device's own bound driver, never inheriting a parent driver."""
-    link = device_path / "driver"
+def _resolved_name(path: Path) -> str | None:
     try:
-        if link.is_symlink():
-            return link.resolve(strict=True).name
+        if path.is_symlink():
+            return path.resolve(strict=True).name
     except OSError:
         return None
     return None
+
+
+def _driver_name(device_path: Path) -> str | None:
+    """Return a device's own bound driver, never inheriting a parent driver."""
+    return _resolved_name(device_path / "driver")
+
+
+def _driver_module(device_path: Path) -> str | None:
+    driver_link = device_path / "driver"
+    try:
+        driver_path = driver_link.resolve(strict=True)
+        module_link = driver_path / "module"
+        return _resolved_name(module_link)
+    except OSError:
+        return None
+
+
+def resolve_modalias(modalias: str) -> list[str] | None:
+    """Resolve a sysfs modalias to candidate modules using modprobe -R (read-only).
+
+    None means modprobe is unavailable or resolution could not be performed;
+    an empty list means modprobe ran successfully but found no alias match.
+    """
+    if not modalias or len(modalias) > 1024 or any(ch.isspace() for ch in modalias):
+        return None
+    modprobe = shutil.which("modprobe")
+    if not modprobe:
+        return None
+    try:
+        proc = subprocess.run(
+            [modprobe, "--resolve-alias", modalias],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    names = []
+    for line in proc.stdout.splitlines():
+        name = line.strip()
+        if name and SAFE_MODULE_NAME.fullmatch(name) and name not in names:
+            names.append(name)
+    return names
 
 
 def _pci_class_name(raw_class: str) -> str:
@@ -65,7 +97,12 @@ def _pci_class_name(raw_class: str) -> str:
     return "Unknown class"
 
 
-def scan_pci(sysfs_root: Path) -> list[dict[str, Any]]:
+def _valid_hex_id(value: str, digits: int = 4) -> str | None:
+    value = value.lower().removeprefix("0x")
+    return value if re.fullmatch(rf"[0-9a-f]{{{digits}}}", value) else None
+
+
+def scan_pci(sysfs_root: Path, deep: bool = False) -> list[dict[str, Any]]:
     devices_dir = sysfs_root / "bus" / "pci" / "devices"
     results: list[dict[str, Any]] = []
     try:
@@ -78,42 +115,38 @@ def scan_pci(sysfs_root: Path) -> list[dict[str, Any]]:
             device_path = entry.resolve(strict=True)
         except OSError:
             continue
-        vendor = _read(device_path / "vendor").removeprefix("0x")
-        device = _read(device_path / "device").removeprefix("0x")
+        vendor = _valid_hex_id(_read(device_path / "vendor"))
+        device = _valid_hex_id(_read(device_path / "device"))
+        subsystem_vendor = _valid_hex_id(_read(device_path / "subsystem_vendor"))
+        subsystem_device = _valid_hex_id(_read(device_path / "subsystem_device"))
         raw_class = _read(device_path / "class")
         modalias = _read(device_path / "modalias")
         driver = _driver_name(device_path)
-        if vendor and not re.fullmatch(r"[0-9a-fA-F]{4}", vendor):
-            vendor = ""
-        if device and not re.fullmatch(r"[0-9a-fA-F]{4}", device):
-            device = ""
+        module = _driver_module(device_path) if driver else None
+        candidates = resolve_modalias(modalias) if deep and modalias else None
         results.append({
-            "bus": "PCI",
-            "id": entry.name,
-            "vendor_id": vendor.lower() or None,
-            "device_id": device.lower() or None,
+            "bus": "PCI", "id": entry.name,
+            "vendor_id": vendor, "device_id": device,
+            "subsystem_vendor_id": subsystem_vendor, "subsystem_device_id": subsystem_device,
+            "revision": _read(device_path / "revision") or None,
             "class_id": raw_class.lower() or None,
             "class_name": _pci_class_name(raw_class),
-            "driver": driver,
+            "driver": driver, "driver_module": module,
             "bound": driver is not None,
             "modalias_present": bool(modalias),
+            "candidate_modules": candidates,
         })
     return results
 
 
-def scan_usb(sysfs_root: Path) -> dict[str, Any]:
-    """Count USB devices and interface driver bindings separately.
-
-    USB parent devices commonly have no direct driver; interface-level driver
-    bindings are the useful signal for composite devices.
-    """
+def scan_usb(sysfs_root: Path, deep: bool = False) -> dict[str, Any]:
+    """Summarize USB devices and interface bindings separately."""
     devices_dir = sysfs_root / "bus" / "usb" / "devices"
-    devices = 0
-    interfaces = 0
-    bound_interfaces = 0
-    unbound_interfaces = 0
+    device_count = interfaces = bound_interfaces = unbound_interfaces = 0
+    device_details: list[dict[str, Any]] = []
+    interface_details: list[dict[str, Any]] = []
     try:
-        entries = list(devices_dir.iterdir())
+        entries = sorted(devices_dir.iterdir(), key=lambda p: p.name)
     except OSError:
         entries = []
     for entry in entries:
@@ -124,17 +157,35 @@ def scan_usb(sysfs_root: Path) -> dict[str, Any]:
             continue
         if ":" in name:
             interfaces += 1
-            if _driver_name(resolved):
+            driver = _driver_name(resolved)
+            modalias = _read(resolved / "modalias")
+            if driver:
                 bound_interfaces += 1
             else:
                 unbound_interfaces += 1
+            interface_details.append({
+                "id": name,
+                "parent_id": name.split(":", 1)[0],
+                "driver": driver,
+                "driver_module": _driver_module(resolved) if driver else None,
+                "bound": driver is not None,
+                "modalias_present": bool(modalias),
+                "candidate_modules": resolve_modalias(modalias) if deep and modalias else None,
+            })
         elif (resolved / "idVendor").exists() and (resolved / "idProduct").exists():
-            devices += 1
+            device_count += 1
+            device_details.append({
+                "id": name,
+                "vendor_id": _valid_hex_id(_read(resolved / "idVendor")),
+                "product_id": _valid_hex_id(_read(resolved / "idProduct")),
+                "manufacturer": _read(resolved / "manufacturer")[:120] or None,
+                "product": _read(resolved / "product")[:120] or None,
+                "serial_present": bool(_read(resolved / "serial")),
+            })
     return {
-        "devices": devices,
-        "interfaces": interfaces,
-        "bound_interfaces": bound_interfaces,
-        "unbound_interfaces": unbound_interfaces,
+        "devices": device_count, "interfaces": interfaces,
+        "bound_interfaces": bound_interfaces, "unbound_interfaces": unbound_interfaces,
+        "device_details": device_details, "interface_details": interface_details,
     }
 
 
@@ -180,94 +231,8 @@ def analyse_kernel_log(lines: Iterable[str]) -> dict[str, Any]:
         elif DRIVER_FAILURE.search(clean):
             driver.append(clean[:260])
     return {
-        "firmware_failure_count": len(firmware),
-        "driver_probe_warning_count": len(driver),
-        "firmware_events": firmware[-20:],
-        "driver_events": driver[-20:],
-    }
-
-
-def build_report(
-    sysfs_root: Path = Path("/sys"),
-    proc_root: Path = Path("/proc"),
-    kernel_lines: Iterable[str] | None = None,
-    journal_note: str | None = None,
-) -> dict[str, Any]:
-    pci_dir = sysfs_root / "bus" / "pci" / "devices"
-    sysfs_available = sysfs_root.is_dir() and (sysfs_root / "bus").is_dir()
-    pci = scan_pci(sysfs_root) if sysfs_available else []
-    usb = scan_usb(sysfs_root) if sysfs_available else {
-        "devices": 0, "interfaces": 0, "bound_interfaces": 0, "unbound_interfaces": 0
-    }
-    modules = loaded_module_count(proc_root, sysfs_root)
-
-    if kernel_lines is None:
-        kernel_lines, note = read_kernel_warnings()
-        journal_note = journal_note or note
-    log_summary = analyse_kernel_log(kernel_lines)
-
-    unbound_pci = [device for device in pci if not device["bound"] and device["modalias_present"]]
-    warnings: list[str] = []
-    info: list[str] = []
-    if not sysfs_available:
-        status = "FAIL"
-        warnings.append("sysfs is unavailable; device information cannot be inspected")
-    else:
-        if unbound_pci:
-            info.append(f"{len(unbound_pci)} PCI device(s) have no directly bound driver")
-        if usb["unbound_interfaces"]:
-            info.append(f"{usb['unbound_interfaces']} USB interface(s) have no directly bound driver")
-        if log_summary["firmware_failure_count"]:
-            warnings.append(f"{log_summary['firmware_failure_count']} firmware-load warning(s) found in the current boot journal")
-        if log_summary["driver_probe_warning_count"]:
-            warnings.append(f"{log_summary['driver_probe_warning_count']} driver-probe warning(s) found in the current boot journal")
-        if warnings:
-            status = "WARN"
-        elif info:
-            status = "INFO"
-        else:
-            status = "OK"
-
-    if journal_note:
-        info.append(journal_note)
-    if not pci and not usb["devices"] and sysfs_available:
-        info.append("No PCI or USB devices were found; this can be normal in containers or virtual machines")
-        if status == "OK":
-            status = "INFO"
-
-    return {
-        "schema_version": 1,
-        "application": "DriverLens",
-        "version": "0.1.0",
-        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-        "system": {
-            "kernel": platform.release(),
-            "architecture": platform.machine(),
-            "distribution": _distribution_name(),
-        },
-        "summary": {
-            "status": status,
-            "pci_devices": len(pci),
-            "pci_bound": sum(1 for item in pci if item["bound"]),
-            "pci_unbound": len(unbound_pci),
-            "usb_devices": usb["devices"],
-            "usb_interfaces": usb["interfaces"],
-            "usb_interfaces_bound": usb["bound_interfaces"],
-            "loaded_modules": modules,
-            "firmware_warnings": log_summary["firmware_failure_count"],
-            "driver_probe_warnings": log_summary["driver_probe_warning_count"],
-        },
-        "warnings": warnings,
-        "info": info,
-        "pci": pci,
-        "usb": usb,
-        "kernel_log": log_summary,
-        "notes": [
-            "A device without a directly bound driver is not automatically broken.",
-            "USB drivers are commonly bound to interfaces, not to the parent USB device.",
-            "A warning in the kernel journal may be transient or unrelated to a currently used device.",
-            "DriverLens is a diagnostic aid, not a definitive hardware certification tool.",
-        ],
+        "firmware_failure_count": len(firmware), "driver_probe_warning_count": len(driver),
+        "firmware_events": firmware[-20:], "driver_events": driver[-20:],
     }
 
 
@@ -284,24 +249,100 @@ def _distribution_name() -> str:
         return "Unknown Linux"
 
 
+def build_report(
+    sysfs_root: Path = Path("/sys"),
+    proc_root: Path = Path("/proc"),
+    kernel_lines: Iterable[str] | None = None,
+    journal_note: str | None = None,
+    deep: bool = False,
+    modules_root: Path = Path("/lib/modules"),
+) -> dict[str, Any]:
+    sysfs_available = sysfs_root.is_dir() and (sysfs_root / "bus").is_dir()
+    pci = scan_pci(sysfs_root, deep=deep) if sysfs_available else []
+    usb = scan_usb(sysfs_root, deep=deep) if sysfs_available else {
+        "devices": 0, "interfaces": 0, "bound_interfaces": 0, "unbound_interfaces": 0,
+        "device_details": [], "interface_details": [],
+    }
+    modules = loaded_module_count(proc_root, sysfs_root)
+    kernel_release = platform.release()
+    modules_dir_exists = (modules_root / kernel_release).is_dir()
+
+    if kernel_lines is None:
+        kernel_lines, note = read_kernel_warnings()
+        journal_note = journal_note or note
+    log_summary = analyse_kernel_log(kernel_lines)
+    unbound_pci = [item for item in pci if not item["bound"] and item["modalias_present"]]
+    warnings: list[str] = []
+    info: list[str] = []
+    if not sysfs_available:
+        status = "FAIL"
+        warnings.append("sysfs is unavailable; device information cannot be inspected")
+    else:
+        if unbound_pci:
+            info.append(f"{len(unbound_pci)} PCI device(s) have no directly bound driver")
+        if usb["unbound_interfaces"]:
+            info.append(f"{usb['unbound_interfaces']} USB interface(s) have no directly bound driver")
+        if log_summary["firmware_failure_count"]:
+            warnings.append(f"{log_summary['firmware_failure_count']} firmware-load warning(s) found in the current boot journal")
+        if log_summary["driver_probe_warning_count"]:
+            warnings.append(f"{log_summary['driver_probe_warning_count']} driver-probe warning(s) found in the current boot journal")
+        status = "WARN" if warnings else ("INFO" if info else "OK")
+    if not modules_dir_exists:
+        info.append(f"kernel module directory for {kernel_release} was not found under {modules_root}")
+        if status == "OK":
+            status = "INFO"
+    if journal_note:
+        info.append(journal_note)
+    if not pci and not usb["devices"] and sysfs_available:
+        info.append("No PCI or USB devices were found; this can be normal in containers or virtual machines")
+        if status == "OK":
+            status = "INFO"
+    alias_resolution = "enabled" if deep and shutil.which("modprobe") else ("unavailable" if deep else "not requested")
+
+    return {
+        "schema_version": 2, "application": "DriverLens", "version": "0.2.0",
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "system": {
+            "kernel": kernel_release, "architecture": platform.machine(),
+            "distribution": _distribution_name(), "kernel_modules_directory_found": modules_dir_exists,
+        },
+        "summary": {
+            "status": status, "pci_devices": len(pci),
+            "pci_bound": sum(1 for item in pci if item["bound"]), "pci_unbound": len(unbound_pci),
+            "usb_devices": usb["devices"], "usb_interfaces": usb["interfaces"],
+            "usb_interfaces_bound": usb["bound_interfaces"], "loaded_modules": modules,
+            "firmware_warnings": log_summary["firmware_failure_count"],
+            "driver_probe_warnings": log_summary["driver_probe_warning_count"],
+        },
+        "diagnostics": {"deep_alias_resolution": alias_resolution, "sysfs_available": sysfs_available},
+        "warnings": warnings, "info": info, "pci": pci, "usb": usb, "kernel_log": log_summary,
+        "notes": [
+            "A device without a directly bound driver is not automatically broken.",
+            "USB drivers are commonly bound to interfaces, not to the parent USB device.",
+            "Candidate modules are hints from modprobe alias resolution, not proof that a driver will work.",
+            "A kernel journal warning may be transient or unrelated to a currently used device.",
+            "DriverLens is a diagnostic aid, not a definitive hardware certification tool.",
+        ],
+    }
+
+
 def render_text(report: dict[str, Any], verbose: bool = False, color: bool = True) -> str:
     status = report["summary"]["status"]
     palette = {"OK": "\033[32m", "INFO": "\033[36m", "WARN": "\033[33m", "FAIL": "\033[31m"}
     reset = "\033[0m" if color else ""
     prefix = palette.get(status, "") if color else ""
+    summary = report["summary"]
     lines = [
-        "DriverLens 0.1.0 — Linux Driver Health Check",
-        "=" * 48,
+        f"DriverLens {report['version']} — Linux Driver Health Check", "=" * 52,
         f"Status: {prefix}{status}{reset}",
         f"System: {report['system']['distribution']} ({report['system']['architecture']})",
-        f"Kernel: {report['system']['kernel']}",
-        "",
-        "DEVICE SUMMARY",
-        f"  PCI: {report['summary']['pci_bound']}/{report['summary']['pci_devices']} devices bound to a driver",
-        f"  USB: {report['summary']['usb_devices']} devices; {report['summary']['usb_interfaces_bound']}/{report['summary']['usb_interfaces']} interfaces bound",
-        f"  Loaded modules: {report['summary']['loaded_modules'] if report['summary']['loaded_modules'] is not None else 'unavailable'}",
-        f"  Firmware warnings: {report['summary']['firmware_warnings']}",
-        f"  Driver-probe warnings: {report['summary']['driver_probe_warnings']}",
+        f"Kernel: {report['system']['kernel']}", "", "DEVICE SUMMARY",
+        f"  PCI: {summary['pci_bound']}/{summary['pci_devices']} devices bound to a driver",
+        f"  USB: {summary['usb_devices']} devices; {summary['usb_interfaces_bound']}/{summary['usb_interfaces']} interfaces bound",
+        f"  Loaded modules: {summary['loaded_modules'] if summary['loaded_modules'] is not None else 'unavailable'}",
+        f"  Kernel module tree: {'found' if report['system']['kernel_modules_directory_found'] else 'not found'}",
+        f"  Firmware warnings: {summary['firmware_warnings']}",
+        f"  Driver-probe warnings: {summary['driver_probe_warnings']}",
     ]
     if report["warnings"]:
         lines.extend(["", "WARNINGS"])
@@ -314,12 +355,71 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
         if not report["pci"]:
             lines.append("  No PCI devices found or sysfs unavailable")
         for item in report["pci"]:
-            ids = "".join([item["vendor_id"] or "????", ":", item["device_id"] or "????"])
+            ids = f"{item['vendor_id'] or '????'}:{item['device_id'] or '????'}"
             driver = item["driver"] or "no direct driver binding"
-            lines.append(f"  {item['id']} [{ids}] {item['class_name']} — {driver}")
+            module = f" / module: {item['driver_module']}" if item["driver_module"] else ""
+            candidates = item["candidate_modules"]
+            candidate_text = f" / candidates: {', '.join(candidates) or 'none'}" if candidates is not None else ""
+            lines.append(f"  {item['id']} [{ids}] {item['class_name']} — {driver}{module}{candidate_text}")
+        lines.extend(["", "USB DEVICES / INTERFACES"])
+        for item in report["usb"]["device_details"]:
+            ids = f"{item['vendor_id'] or '????'}:{item['product_id'] or '????'}"
+            product = f" — {item['product']}" if item["product"] else ""
+            lines.append(f"  {item['id']} [{ids}]{product}")
+        for item in report["usb"]["interface_details"]:
+            binding = item["driver"] or "no direct driver binding"
+            candidates = item["candidate_modules"]
+            candidate_text = f" / candidates: {', '.join(candidates) or 'none'}" if candidates is not None else ""
+            lines.append(f"  {item['id']} — {binding}{candidate_text}")
         if report["kernel_log"]["firmware_events"] or report["kernel_log"]["driver_events"]:
             lines.extend(["", "MATCHED KERNEL JOURNAL EVENTS"])
             for event in report["kernel_log"]["firmware_events"] + report["kernel_log"]["driver_events"]:
                 lines.append(f"  {event}")
     lines.extend(["", "Read-only scan. DriverLens does not install, remove, or modify drivers."])
     return "\n".join(lines)
+
+
+def render_html(report: dict[str, Any]) -> str:
+    """Render a self-contained, escaped HTML diagnostic report."""
+    esc = lambda value: html.escape(str(value if value is not None else "—"), quote=True)
+    status = report["summary"]["status"]
+    pci_rows = "".join(
+        "<tr>" + "".join(f"<td>{esc(value)}</td>" for value in (
+            item["id"], f"{item['vendor_id'] or '????'}:{item['device_id'] or '????'}",
+            item["class_name"], item["driver"] or "Unbound", item["driver_module"] or "—",
+        )) + "</tr>"
+        for item in report["pci"]
+    ) or '<tr><td colspan="5">No PCI devices found</td></tr>'
+    usb_rows = "".join(
+        "<tr>" + "".join(f"<td>{esc(value)}</td>" for value in (
+            item["id"], f"{item['vendor_id'] or '????'}:{item['product_id'] or '????'}", item["product"] or "—",
+        )) + "</tr>" for item in report["usb"]["device_details"]
+    ) or '<tr><td colspan="3">No USB devices found</td></tr>'
+    warning_list = "".join(f"<li>{esc(item)}</li>" for item in report["warnings"]) or "<li>None detected</li>"
+    info_list = "".join(f"<li>{esc(item)}</li>" for item in report["info"]) or "<li>None</li>"
+    summary = report["summary"]
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DriverLens {esc(report['version'])} report</title>
+<style>
+:root{{color-scheme:dark;--bg:#0b1020;--panel:#121a2d;--line:#26334d;--text:#e7edf8;--muted:#a7b3c8;--accent:#71b7ff}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,sans-serif}}
+main{{max-width:1000px;margin:32px auto;padding:0 18px}}header,.card{{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:16px}}
+h1{{margin:0;font-size:28px}}h2{{font-size:17px;margin:0 0 12px}}p,.muted{{color:var(--muted)}}.status{{display:inline-block;padding:4px 12px;border-radius:99px;background:#20334b;color:var(--accent);font-weight:700}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}}.metric{{padding:12px;border:1px solid var(--line);border-radius:10px}}.metric b{{display:block;font-size:24px}}table{{width:100%;border-collapse:collapse;display:block;overflow-x:auto}}td,th{{text-align:left;padding:9px;border-bottom:1px solid var(--line);white-space:nowrap}}th{{color:var(--muted)}}li{{margin:5px 0}}footer{{color:var(--muted);font-size:12px;margin:22px 4px}}
+</style></head><body><main>
+<header><h1>DriverLens {esc(report['version'])}</h1><p>Linux Driver Health Report · {esc(report['generated_at'])}</p><span class="status">{esc(status)}</span><p>{esc(report['system']['distribution'])} · Kernel {esc(report['system']['kernel'])} · {esc(report['system']['architecture'])}</p></header>
+<section class="card"><h2>Device summary</h2><div class="grid">
+<div class="metric"><b>{summary['pci_bound']}/{summary['pci_devices']}</b><span>PCI bound</span></div>
+<div class="metric"><b>{summary['usb_devices']}</b><span>USB devices</span></div>
+<div class="metric"><b>{summary['usb_interfaces_bound']}/{summary['usb_interfaces']}</b><span>USB interfaces bound</span></div>
+<div class="metric"><b>{esc(summary['loaded_modules'])}</b><span>Loaded modules</span></div>
+<div class="metric"><b>{summary['firmware_warnings']}</b><span>Firmware warnings</span></div>
+<div class="metric"><b>{summary['driver_probe_warnings']}</b><span>Driver probe warnings</span></div>
+</div></section>
+<section class="card"><h2>PCI devices</h2><table><thead><tr><th>Address</th><th>Vendor:Device</th><th>Class</th><th>Driver</th><th>Module</th></tr></thead><tbody>{pci_rows}</tbody></table></section>
+<section class="card"><h2>USB devices</h2><table><thead><tr><th>Bus ID</th><th>Vendor:Product</th><th>Product</th></tr></thead><tbody>{usb_rows}</tbody></table></section>
+<section class="card"><h2>Warnings</h2><ul>{warning_list}</ul></section>
+<section class="card"><h2>Information</h2><ul>{info_list}</ul></section>
+<footer>Read-only diagnostic report. A missing direct driver binding is not automatically a fault. Review this report before sharing hardware identifiers.</footer>
+</main></body></html>'''

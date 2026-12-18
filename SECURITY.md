@@ -18,3 +18,11 @@ Please report suspected vulnerabilities privately through GitHub's security advi
 ## Safe operation
 
 Do not run as root for normal scans. DriverLens does not load, unload, bind, or blacklist drivers and does not modify the operating system.
+
+## Deep mode
+
+The optional `--deep` flag invokes `modprobe --resolve-alias` with modalias strings read from sysfs. It only asks the module utility to resolve aliases; it does not load, unload, install, remove, blacklist, or bind a module. If `modprobe` is unavailable or times out, candidate-module data is reported as unavailable.
+
+## HTML reports
+
+HTML reports are generated locally, escape hardware-provided labels before embedding them, and are written with owner-only permissions (`0600`). Reports may still contain hardware IDs, product labels and driver names. Review them before sharing.
