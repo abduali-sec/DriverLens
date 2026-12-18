@@ -8,6 +8,7 @@ from unittest.mock import patch
 from driverlens import __version__
 from driverlens.core import analyse_kernel_log, build_report, render_html, resolve_modalias, scan_pci, scan_usb
 from driverlens.cli import _write_report, _write_html, main
+from driverlens.compatibility import analyse_compatibility, inspect_module_vermagic
 
 
 class DriverLensTests(unittest.TestCase):
@@ -141,7 +142,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         encoded = json.dumps(report)
         self.assertIn("DriverLens", encoded)
-        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["schema_version"], 3)
 
     def test_save_report_has_private_permissions(self):
         destination = self.root / "report.json"
@@ -155,7 +156,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         _write_html(report, destination)
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-        self.assertIn("DriverLens 0.2.0", destination.read_text())
+        self.assertIn("DriverLens 0.3.0", destination.read_text())
 
     def test_html_renderer_escapes_hardware_labels(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
@@ -239,8 +240,142 @@ class DriverLensTests(unittest.TestCase):
         self.assertIn("<!doctype html>", destination.read_text().lower())
         self.assertEqual(code, 0)
 
-    def test_version_is_0_2_0(self):
-        self.assertEqual(__version__, "0.2.0")
+    def test_version_is_0_3_0(self):
+        self.assertEqual(__version__, "0.3.0")
+
+    def test_empty_inventory_is_info_not_false_clean_compatibility(self):
+        result = analyse_compatibility([], {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["status"], "INFO")
+        self.assertIn("No PCI/USB", result["recommendations"][0])
+
+    def test_report_contains_compatibility_schema(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
+        self.assertIn("compatibility", report)
+        self.assertEqual(report["compatibility"]["mode"], "basic")
+        self.assertIn("compatibility_status", report["summary"])
+
+    def test_bound_device_is_reported_as_driver_bound(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": "i915", "driver_module": "i915",
+            "modalias_present": True, "candidate_modules": None, "class_name": "Display controller",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=False)
+        self.assertEqual(result["devices"][0]["status"], "DRIVER_BOUND")
+        self.assertEqual(result["status"], "OK")
+
+    def test_unbound_pci_bridge_is_informational_without_external_driver(self):
+        pci = [{
+            "id": "0000:00:00.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": [], "class_name": "Bridge",
+            "class_id": "0x060000",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "NO_SEPARATE_DRIVER_EXPECTED")
+        self.assertEqual(result["status"], "INFO")
+
+    def test_unbound_device_without_alias_is_not_called_broken(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": False, "candidate_modules": None, "class_name": "System peripheral",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "NO_MODALIAS")
+        self.assertEqual(result["devices"][0]["severity"], "INFO")
+
+    def test_basic_mode_marks_unbound_device_not_assessed(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": None, "class_name": "Display controller",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=False)
+        self.assertEqual(result["devices"][0]["status"], "NOT_ASSESSED")
+        self.assertEqual(result["status"], "INFO")
+
+    def test_deep_mode_alias_resolution_unavailable_is_informational(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": None, "class_name": "Display controller",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "ALIAS_UNAVAILABLE")
+        self.assertEqual(result["status"], "INFO")
+
+    def test_deep_mode_without_alias_match_returns_warning_not_failure(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": [], "class_name": "Display controller",
+        }]
+        result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "NO_ALIAS_MATCH")
+        self.assertEqual(result["status"], "WARN")
+
+    def test_matching_vermagic_candidate_is_informational(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": ["i915"], "class_name": "Display controller",
+        }]
+        with patch("driverlens.compatibility.inspect_module_vermagic", return_value={
+            "module": "i915", "status": "MATCH", "vermagic": "6.12.0", "reason": None,
+        }):
+            result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "CANDIDATE_MATCH")
+        self.assertEqual(result["status"], "INFO")
+        self.assertIn("does not prove", " ".join(result["limitations"]))
+
+    def test_vermagic_mismatch_is_warning(self):
+        pci = [{
+            "id": "0000:00:02.0", "driver": None, "driver_module": None,
+            "modalias_present": True, "candidate_modules": ["bad_module"], "class_name": "Display controller",
+        }]
+        with patch("driverlens.compatibility.inspect_module_vermagic", return_value={
+            "module": "bad_module", "status": "MISMATCH", "vermagic": "6.11.0", "reason": None,
+        }):
+            result = analyse_compatibility(pci, {"interface_details": []}, "6.12.0", deep=True)
+        self.assertEqual(result["devices"][0]["status"], "KERNEL_MISMATCH")
+        self.assertEqual(result["status"], "WARN")
+
+    def test_missing_modinfo_is_unverified(self):
+        with patch("driverlens.compatibility.shutil.which", return_value=None):
+            result = inspect_module_vermagic("i915", "6.12.0")
+        self.assertEqual(result["status"], "UNVERIFIED")
+        self.assertIsNone(result["vermagic"])
+
+    def test_modinfo_vermagic_is_compared_with_kernel(self):
+        fake = type("Result", (), {"returncode": 0, "stdout": "6.12.0 SMP preempt mod_unload\n"})()
+        with patch("driverlens.compatibility.shutil.which", return_value="/usr/bin/modinfo"), \
+             patch("driverlens.compatibility.subprocess.run", return_value=fake):
+            result = inspect_module_vermagic("i915", "6.12.0")
+        self.assertEqual(result["status"], "MATCH")
+        self.assertEqual(result["vermagic"], "6.12.0")
+
+    def test_modinfo_timeout_is_unverified(self):
+        import subprocess
+        with patch("driverlens.compatibility.shutil.which", return_value="/usr/bin/modinfo"), \
+             patch("driverlens.compatibility.subprocess.run", side_effect=subprocess.TimeoutExpired("modinfo", 3)):
+            result = inspect_module_vermagic("i915", "6.12.0")
+        self.assertEqual(result["status"], "UNVERIFIED")
+
+    def test_compatibility_flag_requests_deep_analysis(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
+        with patch("driverlens.cli.build_report", return_value=report) as mocked, \
+             patch("sys.stdout.isatty", return_value=False):
+            code = main(["--compatibility", "--no-color"])
+        mocked.assert_called_once_with(deep=True)
+        self.assertEqual(code, 0)
+
+    def test_compatibility_cli_returns_one_for_compatibility_warning(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
+        report["compatibility"]["status"] = "WARN"
+        with patch("driverlens.cli.build_report", return_value=report), \
+             patch("sys.stdout.isatty", return_value=False):
+            code = main(["--compatibility", "--no-color"])
+        self.assertEqual(code, 1)
+
+    def test_html_report_contains_compatibility_section(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
+        rendered = render_html(report)
+        self.assertIn("Driver compatibility", rendered)
+        self.assertIn("Candidate matches are evidence only", rendered)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@ import subprocess
 from pathlib import Path
 from typing import Any, Iterable
 
+from .compatibility import analyse_compatibility
+from .core_safety import SAFE_MODULE_NAME
+
 
 PCI_CLASS_NAMES = {
     "01": "Storage controller", "02": "Network controller", "03": "Display controller",
@@ -28,7 +31,6 @@ DRIVER_FAILURE = re.compile(
     r"(?:probe of .+ failed|failed to probe|probe.*failed with error|"
     r"unable to enumerate USB device|device descriptor read/.+error)", re.IGNORECASE
 )
-SAFE_MODULE_NAME = re.compile(r"^[A-Za-z0-9_+.-]{1,128}$")
 
 
 def _read(path: Path, default: str = "") -> str:
@@ -271,6 +273,7 @@ def build_report(
         kernel_lines, note = read_kernel_warnings()
         journal_note = journal_note or note
     log_summary = analyse_kernel_log(kernel_lines)
+    compatibility = analyse_compatibility(pci, usb, kernel_release, deep=deep)
     unbound_pci = [item for item in pci if not item["bound"] and item["modalias_present"]]
     warnings: list[str] = []
     info: list[str] = []
@@ -300,7 +303,7 @@ def build_report(
     alias_resolution = "enabled" if deep and shutil.which("modprobe") else ("unavailable" if deep else "not requested")
 
     return {
-        "schema_version": 2, "application": "DriverLens", "version": "0.2.0",
+        "schema_version": 3, "application": "DriverLens", "version": "0.3.0",
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "system": {
             "kernel": kernel_release, "architecture": platform.machine(),
@@ -313,9 +316,12 @@ def build_report(
             "usb_interfaces_bound": usb["bound_interfaces"], "loaded_modules": modules,
             "firmware_warnings": log_summary["firmware_failure_count"],
             "driver_probe_warnings": log_summary["driver_probe_warning_count"],
+            "compatibility_status": compatibility["status"],
         },
-        "diagnostics": {"deep_alias_resolution": alias_resolution, "sysfs_available": sysfs_available},
+        "diagnostics": {"deep_alias_resolution": alias_resolution, "sysfs_available": sysfs_available,
+                        "modinfo_available": bool(shutil.which("modinfo")) if deep else False},
         "warnings": warnings, "info": info, "pci": pci, "usb": usb, "kernel_log": log_summary,
+        "compatibility": compatibility,
         "notes": [
             "A device without a directly bound driver is not automatically broken.",
             "USB drivers are commonly bound to interfaces, not to the parent USB device.",
@@ -350,7 +356,27 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
     if report["info"]:
         lines.extend(["", "NOTES"])
         lines.extend(f"  i {item}" for item in report["info"])
+    compatibility = report.get("compatibility")
+    if compatibility:
+        comp_summary = compatibility["summary"]
+        lines.extend(["", "DRIVER COMPATIBILITY", f"  Analysis: {compatibility['mode']} / Status: {compatibility['status']}"])
+        lines.append(
+            "  Devices: {total} total / {driver_bound} bound / {candidate_match} matching candidates / "
+            "{kernel_mismatch} kernel mismatches / {no_alias_match} no alias match / "
+            "{alias_unavailable} alias unavailable / {no_separate_driver_expected} bridge/core-managed / "
+            "{not_assessed} not assessed".format(**comp_summary)
+        )
+        for recommendation in compatibility["recommendations"]:
+            lines.append(f"  - {recommendation}")
     if verbose:
+        if compatibility and compatibility["devices"]:
+            lines.extend(["", "COMPATIBILITY DETAILS"])
+            for item in compatibility["devices"]:
+                label = f" ({item['label']})" if item.get("label") else ""
+                lines.append(f"  {item['bus']} {item['id']}{label}: {item['status']} — {item['driver'] or 'unbound'}")
+                for candidate in item.get("candidate_checks", []):
+                    vermagic = candidate.get("vermagic") or "unavailable"
+                    lines.append(f"    candidate {candidate['module']}: {candidate['status']} / vermagic: {vermagic}")
         lines.extend(["", "PCI DEVICES"])
         if not report["pci"]:
             lines.append("  No PCI devices found or sysfs unavailable")
@@ -398,6 +424,17 @@ def render_html(report: dict[str, Any]) -> str:
     warning_list = "".join(f"<li>{esc(item)}</li>" for item in report["warnings"]) or "<li>None detected</li>"
     info_list = "".join(f"<li>{esc(item)}</li>" for item in report["info"]) or "<li>None</li>"
     summary = report["summary"]
+    compatibility = report.get("compatibility", {})
+    compatibility_rows = "".join(
+        "<tr>" + "".join(f"<td>{esc(value)}</td>" for value in (
+            item.get("bus"), item.get("id"), item.get("status"), item.get("driver") or "Unbound",
+            ", ".join(candidate.get("module", "") + ":" + candidate.get("status", "") for candidate in item.get("candidate_checks", [])) or "—",
+        )) + "</tr>"
+        for item in compatibility.get("devices", [])
+    ) or '<tr><td colspan="5">No compatibility details available</td></tr>'
+    compatibility_recommendations = "".join(
+        f"<li>{esc(item)}</li>" for item in compatibility.get("recommendations", [])
+    ) or "<li>None</li>"
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DriverLens {esc(report['version'])} report</title>
@@ -419,6 +456,10 @@ h1{{margin:0;font-size:28px}}h2{{font-size:17px;margin:0 0 12px}}p,.muted{{color
 </div></section>
 <section class="card"><h2>PCI devices</h2><table><thead><tr><th>Address</th><th>Vendor:Device</th><th>Class</th><th>Driver</th><th>Module</th></tr></thead><tbody>{pci_rows}</tbody></table></section>
 <section class="card"><h2>USB devices</h2><table><thead><tr><th>Bus ID</th><th>Vendor:Product</th><th>Product</th></tr></thead><tbody>{usb_rows}</tbody></table></section>
+<section class="card"><h2>Driver compatibility — {esc(compatibility.get('status', 'INFO'))}</h2>
+<p>Mode: {esc(compatibility.get('mode', 'basic'))}. Candidate matches are evidence only, not a guarantee of functionality.</p>
+<table><thead><tr><th>Bus</th><th>Device</th><th>Assessment</th><th>Bound driver</th><th>Candidate checks</th></tr></thead><tbody>{compatibility_rows}</tbody></table>
+<ul>{compatibility_recommendations}</ul></section>
 <section class="card"><h2>Warnings</h2><ul>{warning_list}</ul></section>
 <section class="card"><h2>Information</h2><ul>{info_list}</ul></section>
 <footer>Read-only diagnostic report. A missing direct driver binding is not automatically a fault. Review this report before sharing hardware identifiers.</footer>

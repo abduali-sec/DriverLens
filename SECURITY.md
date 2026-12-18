@@ -2,27 +2,27 @@
 
 ## Scope
 
-DriverLens is a local, read-only diagnostic tool. It reads Linux sysfs and, when available, queries the current boot's kernel journal through `journalctl`.
+DriverLens is a local, read-only Linux hardware and driver diagnostic tool. It reads sysfs and may inspect current-boot kernel journal messages. Optional compatibility mode invokes `modprobe --resolve-alias` and `modinfo -F vermagic` to inspect metadata.
 
 ## Reporting a problem
 
-Please report suspected vulnerabilities privately through GitHub's security advisory feature if it is enabled for this repository. Otherwise, open a minimal issue that does not include private logs, serial numbers, MAC addresses, or other identifying data.
+Please report suspected vulnerabilities privately through GitHub's security advisory feature if it is enabled for this repository. Otherwise, open a minimal issue that does not include serial numbers, MAC addresses, private logs or other identifying information.
 
 ## Data handling
 
-- No telemetry or network upload is implemented.
-- JSON reports may include PCI/USB hardware IDs and driver names.
-- Saved reports use mode `0600` on supported POSIX filesystems.
+- No telemetry, daemon or network upload is implemented.
+- Reports may include hardware IDs, product labels, driver names, kernel release and matched kernel log lines.
+- Saved reports use owner-only file permissions (`0600`) on supported POSIX filesystems.
 - Review reports before sharing them.
 
 ## Safe operation
 
-Do not run as root for normal scans. DriverLens does not load, unload, bind, or blacklist drivers and does not modify the operating system.
+Do not run as root for normal scans. DriverLens does not install, remove, reload, bind, unbind or blacklist drivers. It does not modify kernel parameters, firmware, bootloader settings or package state.
 
-## Deep mode
+## Compatibility mode
 
-The optional `--deep` flag invokes `modprobe --resolve-alias` with modalias strings read from sysfs. It only asks the module utility to resolve aliases; it does not load, unload, install, remove, blacklist, or bind a module. If `modprobe` is unavailable or times out, candidate-module data is reported as unavailable.
+`--compatibility` resolves modaliases and reads candidate module vermagic only. It does not load or execute candidate modules. Missing `modprobe`, `modinfo` or metadata is reported as unverified, not as proof that a device is unsupported.
 
-## HTML reports
+## Interpretation limits
 
-HTML reports are generated locally, escape hardware-provided labels before embedding them, and are written with owner-only permissions (`0600`). Reports may still contain hardware IDs, product labels and driver names. Review them before sharing.
+A driver binding or module metadata match does not certify hardware functionality. An unbound device or missing alias is not automatically defective; built-in drivers, special devices, containers and vendor-specific configurations can affect the result.
