@@ -9,6 +9,7 @@ from driverlens import __version__
 from driverlens.core import analyse_kernel_log, build_report, render_html, resolve_modalias, scan_pci, scan_usb
 from driverlens.cli import _write_report, _write_html, main
 from driverlens.compatibility import analyse_compatibility, inspect_module_vermagic
+from driverlens.module_audit import audit_loaded_modules
 
 
 class DriverLensTests(unittest.TestCase):
@@ -142,7 +143,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         encoded = json.dumps(report)
         self.assertIn("DriverLens", encoded)
-        self.assertEqual(report["schema_version"], 3)
+        self.assertEqual(report["schema_version"], 4)
 
     def test_save_report_has_private_permissions(self):
         destination = self.root / "report.json"
@@ -156,7 +157,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         _write_html(report, destination)
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-        self.assertIn("DriverLens 0.3.0", destination.read_text())
+        self.assertIn("DriverLens 0.4.0", destination.read_text())
 
     def test_html_renderer_escapes_hardware_labels(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
@@ -240,8 +241,8 @@ class DriverLensTests(unittest.TestCase):
         self.assertIn("<!doctype html>", destination.read_text().lower())
         self.assertEqual(code, 0)
 
-    def test_version_is_0_3_0(self):
-        self.assertEqual(__version__, "0.3.0")
+    def test_version_is_0_4_0(self):
+        self.assertEqual(__version__, "0.4.0")
 
     def test_empty_inventory_is_info_not_false_clean_compatibility(self):
         result = analyse_compatibility([], {"interface_details": []}, "6.12.0", deep=True)
@@ -360,7 +361,7 @@ class DriverLensTests(unittest.TestCase):
         with patch("driverlens.cli.build_report", return_value=report) as mocked, \
              patch("sys.stdout.isatty", return_value=False):
             code = main(["--compatibility", "--no-color"])
-        mocked.assert_called_once_with(deep=True)
+        mocked.assert_called_once_with(deep=True, module_audit=False)
         self.assertEqual(code, 0)
 
     def test_compatibility_cli_returns_one_for_compatibility_warning(self):
@@ -376,6 +377,150 @@ class DriverLensTests(unittest.TestCase):
         rendered = render_html(report)
         self.assertIn("Driver compatibility", rendered)
         self.assertIn("Candidate matches are evidence only", rendered)
+
+
+    def add_module(self, name="test_module", taint=None, version="1.2.3", holders=()):
+        module_dir = self.sysfs / "module" / name
+        module_dir.mkdir(parents=True, exist_ok=True)
+        if taint is not None:
+            (module_dir / "taint").write_text(taint)
+        if version is not None:
+            (module_dir / "version").write_text(version)
+        (module_dir / "srcversion").write_text("a1b2c3d4")
+        if holders:
+            holders_dir = module_dir / "holders"
+            holders_dir.mkdir()
+            for holder in holders:
+                (holders_dir / holder).mkdir()
+        return module_dir
+
+    def test_module_audit_reads_version_state_and_holders(self):
+        self.add_module(holders=("consumer_a", "consumer_b"))
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["total"], 1)
+        self.assertEqual(result["modules"][0]["name"], "test_module")
+        self.assertEqual(result["modules"][0]["version"], "1.2.3")
+        self.assertEqual(result["modules"][0]["srcversion"], "a1b2c3d4")
+        self.assertEqual(result["modules"][0]["holders"], ["consumer_a", "consumer_b"])
+        self.assertEqual(result["modules"][0]["state"], "Live")
+
+    def test_module_audit_counts_out_of_tree_marker_as_info(self):
+        self.add_module(taint="O")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["out_of_tree"], 1)
+        self.assertEqual(result["status"], "INFO")
+        self.assertIn("OUT_OF_TREE", result["modules"][0]["taint_markers"])
+
+    def test_module_audit_unsigned_marker_is_warning(self):
+        self.add_module(taint="E")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["unsigned"], 1)
+        self.assertEqual(result["status"], "WARN")
+        self.assertIn("UNSIGNED", result["modules"][0]["taint_markers"])
+
+    def test_module_audit_combines_unsigned_and_out_of_tree_markers(self):
+        self.add_module(taint="OE")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["out_of_tree"], 1)
+        self.assertEqual(result["summary"]["unsigned"], 1)
+        self.assertEqual(result["status"], "WARN")
+
+    def test_module_audit_uses_proc_holders_when_sysfs_holders_missing(self):
+        self.add_module()
+        (self.proc / "modules").write_text("test_module 4096 2 consumer_a,consumer_b Live 0x0\n")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["modules"][0]["holders"], ["consumer_a", "consumer_b"])
+
+    def test_module_audit_ignores_malformed_and_unsafe_module_names(self):
+        (self.proc / "modules").write_text(
+            "../bad 1024 1 - Live 0x0\ninvalid_size nope 0 - Live 0x0\ntest_module 1 0 - Live 0x0\n"
+        )
+        self.add_module()
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual([item["name"] for item in result["modules"]], ["test_module"])
+
+    def test_module_audit_missing_proc_modules_is_informational(self):
+        empty_proc = self.root / "no-proc"
+        empty_proc.mkdir()
+        result = audit_loaded_modules(empty_proc, self.sysfs)
+        self.assertEqual(result["status"], "INFO")
+        self.assertEqual(result["summary"]["total"], 0)
+
+    def test_module_audit_unknown_sysfs_metadata_is_not_clean(self):
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["sysfs_unavailable"], 1)
+        self.assertEqual(result["status"], "INFO")
+
+    def test_build_report_includes_module_audit_only_when_requested(self):
+        plain = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
+        audited = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
+        self.assertIsNone(plain["module_audit"])
+        self.assertIsNotNone(audited["module_audit"])
+        self.assertEqual(audited["schema_version"], 4)
+
+    def test_unsigned_module_audit_promotes_overall_report_status_to_warn(self):
+        self.add_module(taint="E")
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
+        self.assertEqual(report["summary"]["status"], "WARN")
+        self.assertTrue(any("unsigned or force-loaded" in warning for warning in report["warnings"]))
+
+    def test_module_audit_cli_requests_and_renders_audit(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
+        with patch("driverlens.cli.build_report", return_value=report) as mocked, \
+             patch("sys.stdout.isatty", return_value=False):
+            code = main(["--module-audit", "--no-color"])
+        mocked.assert_called_once_with(deep=False, module_audit=True)
+        self.assertEqual(code, 0)
+
+    def test_module_audit_cli_returns_one_for_unsigned_marker(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
+        report["module_audit"]["status"] = "WARN"
+        with patch("driverlens.cli.build_report", return_value=report), \
+             patch("sys.stdout.isatty", return_value=False):
+            code = main(["--module-audit", "--no-color"])
+        self.assertEqual(code, 1)
+
+    def test_html_report_contains_module_audit_and_escapes_module_names(self):
+        report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
+        report["module_audit"]["modules"] = [{
+            "name": "<module>", "state": "Live", "size_bytes": 12, "version": "1",
+            "taint_flags": "E", "holders": [], "taint_markers": ["UNSIGNED"],
+        }]
+        rendered = render_html(report)
+        self.assertIn("Loaded module audit", rendered)
+        self.assertNotIn("<td><module></td>", rendered)
+        self.assertIn("&lt;module&gt;", rendered)
+
+
+    def test_module_audit_force_loaded_marker_is_a_warning(self):
+        self.add_module(taint="F")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["force_loaded"], 1)
+        self.assertEqual(result["status"], "WARN")
+        self.assertIn("FORCE_LOADED", result["modules"][0]["taint_markers"])
+
+    def test_module_audit_labels_proprietary_and_staging_markers(self):
+        self.add_module(taint="PC")
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["proprietary_license"], 1)
+        self.assertEqual(result["summary"]["staging_driver"], 1)
+        self.assertEqual(result["status"], "INFO")
+
+    def test_module_audit_missing_taint_attribute_is_unknown_not_clean(self):
+        self.add_module(taint=None)
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["taint_metadata_missing"], 1)
+        self.assertEqual(result["status"], "INFO")
+        self.assertTrue(any("could not be ruled out" in item for item in result["recommendations"]))
+
+    def test_module_audit_limits_large_module_lists(self):
+        (self.proc / "modules").write_text("".join(
+            f"module_{index} 1024 0 - Live 0x0\n" for index in range(520)
+        ))
+        result = audit_loaded_modules(self.proc, self.sysfs)
+        self.assertEqual(result["summary"]["total"], 520)
+        self.assertEqual(result["summary"]["inspected"], 512)
+        self.assertTrue(result["truncated"])
 
 
 if __name__ == "__main__":

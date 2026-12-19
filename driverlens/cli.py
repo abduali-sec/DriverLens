@@ -50,13 +50,14 @@ def make_parser() -> argparse.ArgumentParser:
         prog="driverlens",
         description="Read-only Linux driver and firmware diagnostics. No root or pip required.",
         epilog=("Examples: driverlens | driverlens --verbose | driverlens --deep "
-                "| driverlens --compatibility | driverlens --json | driverlens --save-report report.json | driverlens --html-report report.html"),
+                "| driverlens --compatibility | driverlens --module-audit --verbose | driverlens --json | driverlens --save-report report.json | driverlens --html-report report.html"),
     )
     parser.add_argument("--version", action="version", version=f"DriverLens {__version__}")
     parser.add_argument("--doctor", action="store_true", help="run a concise driver health check (default)")
     parser.add_argument("--verbose", action="store_true", help="show PCI/USB devices and matched kernel events")
     parser.add_argument("--deep", action="store_true", help="resolve PCI/USB modaliases to candidate modules using modprobe -R")
     parser.add_argument("--compatibility", "--check-compatibility", dest="compatibility", action="store_true", help="analyse candidate driver modules and compare their vermagic with the running kernel (read-only)")
+    parser.add_argument("--module-audit", action="store_true", help="audit currently loaded kernel modules, metadata and taint markers (read-only)")
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     parser.add_argument("--save-report", metavar="FILE", help="save a local JSON report with owner-only permissions")
     parser.add_argument("--html-report", metavar="FILE", help="save a self-contained HTML report with owner-only permissions")
@@ -68,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     args = parser.parse_args(argv)
     deep_scan = args.deep or args.compatibility
-    report = build_report(deep=deep_scan)
+    report = build_report(deep=deep_scan, module_audit=args.module_audit)
 
     if args.save_report:
         try:
@@ -93,5 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         print(render_text(report, verbose=args.verbose or deep_scan, color=use_color))
 
     if args.compatibility and report.get("compatibility", {}).get("status") == "WARN":
+        return 1
+    if args.module_audit and report.get("module_audit", {}).get("status") == "WARN":
         return 1
     return {"OK": 0, "INFO": 0, "WARN": 1, "FAIL": 2}.get(report["summary"]["status"], 2)

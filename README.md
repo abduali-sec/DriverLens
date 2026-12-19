@@ -2,15 +2,15 @@
 
 # DriverLens
 
-### Linux Driver Health & Compatibility Analyzer
+### Linux Driver Health, Compatibility & Module Auditor
 
-**See what Linux detected, which driver is attached, and whether candidate modules match your running kernel.**
+**See what Linux detected, which driver is attached, and whether candidate modules match your kernel, and whether loaded modules expose warning taint markers.**
 
 ![Linux](https://img.shields.io/badge/platform-Linux-222222?logo=linux&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-success)
 ![Mode](https://img.shields.io/badge/mode-read--only-blue)
-![Version](https://img.shields.io/badge/version-0.3.0-informational)
+![Version](https://img.shields.io/badge/version-0.4.0-informational)
 
 [**Download latest release**](https://github.com/abduali-sec/DriverLens/releases/latest) · [Quick install](#quick-install) · [Compatibility analysis](#driver-compatibility-analysis) · [Report a problem](https://github.com/abduali-sec/DriverLens/issues)
 
@@ -24,6 +24,7 @@ DriverLens is a lightweight Linux utility for hardware inventory, driver diagnos
 2. **Which driver is currently attached to each device or USB interface?**
 3. **Did the current boot log report firmware or driver-probe problems?**
 4. **For an unbound device, does the current kernel's module alias database contain a candidate whose `vermagic` matches the running kernel?**
+5. **Which loadable kernel modules are active, and does sysfs expose out-of-tree or unsigned taint markers?**
 
 DriverLens uses Python's standard library and Linux sysfs. No `pip`, database, daemon, telemetry or heavyweight GUI is required. Normal scans are read-only and do not require root.
 
@@ -49,8 +50,8 @@ sudo dnf install unzip python3
 
 Then on any supported distribution:
 
-1. Download **`DriverLens-0.3.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
-2. Extract it and open a terminal in the extracted `DriverLens-0.3.0` directory.
+1. Download **`DriverLens-0.4.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
+2. Extract it and open a terminal in the extracted `DriverLens-0.4.0` directory.
 3. Install for your current user and launch:
 
 ```bash
@@ -115,6 +116,25 @@ A matching modalias and `vermagic` are useful evidence, **not a certification of
 
 Compatibility mode is read-only. It runs `modprobe --resolve-alias` and `modinfo -F vermagic` only. It never loads, unloads, installs, removes, binds, unbinds or blacklists a module. Missing optional tools are reported as unverified or unavailable rather than as incompatibility.
 
+## Loaded kernel module audit
+
+Run a focused audit of modules currently listed in `/proc/modules`:
+
+```bash
+driverlens --module-audit
+
+# Include each loaded module's state, version, taint markers and holders
+driverlens --module-audit --verbose
+
+# Save a private JSON and offline HTML report
+driverlens --module-audit --save-report modules.json \
+  --html-report modules.html
+```
+
+The audit reads `/proc/modules` and `/sys/module`. It reports module size, reference count, holders, version/source version when exposed, and the raw per-module taint string. It highlights the kernel's `O` (out-of-tree), `E` (unsigned), and `F` (force-loaded) markers; `P` (proprietary-license) and `C` (staging-driver) markers are also preserved and labelled. Out-of-tree modules are informational because legitimate vendor drivers commonly use them; unsigned or force-loaded markers return a warning for investigation, not a claim that a module is malicious. Missing taint metadata is reported as unknown, never as a clean result.
+
+Only loadable modules visible in `/proc/modules` are listed; built-in kernel drivers are not. Missing sysfs metadata is shown as unknown, not as proof that modules are clean. The audit does not run `modprobe`, load/unload modules, or change system state.
+
 ## What it checks
 
 | Area | What is inspected | How to interpret it |
@@ -122,7 +142,7 @@ Compatibility mode is read-only. It runs `modprobe --resolve-alias` and `modinfo
 | PCI hardware | Hardware IDs, class, revision, subsystem IDs, modalias and direct driver binding | A bound driver is useful evidence; an unbound device needs context |
 | USB hardware | USB vendor/product IDs and interface-level driver bindings | USB drivers commonly bind to interfaces rather than parent devices |
 | Driver metadata | Bound driver, associated module, module candidates and `vermagic` when available | Candidates are hints; a match does not guarantee hardware function |
-| Kernel modules | Loaded module count and presence of `/lib/modules/$(uname -r)` | A missing tree can happen in containers or custom systems |
+| Kernel modules | Loaded module count, active module state/version, holders and sysfs taint markers in `--module-audit` mode | Missing metadata is unknown; out-of-tree is informational; unsigned markers need investigation |
 | Firmware | Current-boot kernel journal messages matching common firmware-load failures | A warning needs context and may be transient |
 | Driver probes | Common kernel messages about failed probes or USB enumeration | A warning may be transient or unrelated to a currently used device |
 
@@ -136,10 +156,13 @@ Compatibility mode is read-only. It runs `modprobe --resolve-alias` and `modinfo
 | `driverlens --deep` | Resolve PCI/USB modaliases to candidate modules |
 | `driverlens --compatibility` | Resolve aliases and compare candidate `vermagic` with the running kernel |
 | `driverlens --compatibility --json` | Print compatibility details as JSON |
+| `driverlens --module-audit` | Inspect loaded modules and per-module taint metadata |
+| `driverlens --module-audit --verbose` | List module versions, holders and taint markers |
 | `driverlens --json` | Print the full basic report as JSON |
 | `driverlens --save-report report.json` | Save a local JSON report with owner-only permissions |
 | `driverlens --html-report report.html` | Save a self-contained HTML report with owner-only permissions |
 | `driverlens --compatibility --html-report compatibility.html` | Save a compatibility report as HTML |
+| `driverlens --module-audit --html-report modules.html` | Save a module-audit report as HTML |
 | `driverlens --version` | Show the installed version |
 | `driverlens --help` | Show all options |
 
@@ -163,7 +186,7 @@ The main health summary uses:
 - **WARN** — possible firmware-load or driver-probe issue was found in the current boot journal.
 - **FAIL** — required sysfs device information could not be inspected.
 
-The separate compatibility summary uses `OK`, `INFO` or `WARN`. A candidate mismatch or no alias match is a reason to investigate, not a definitive diagnosis. Exit code for `--compatibility` is `1` when compatibility status is `WARN`, `0` for `OK`/`INFO`, and `2` for a fatal CLI/report error.
+The separate compatibility and module-audit summaries use `OK`, `INFO` or `WARN`. A candidate mismatch/no alias match, an unsigned-module marker or a force-loaded marker is a reason to investigate, not a definitive diagnosis. An out-of-tree module alone is informational. Exit code for `--compatibility` or `--module-audit` is `1` when the requested section is `WARN`, `0` for `OK`/`INFO`, and `2` for a fatal CLI/report error.
 
 These labels are triage hints, not a certified hardware health score. A clean result does not prove that every device works correctly or that every driver is optimal.
 
@@ -184,6 +207,7 @@ Uninstall removes the application and launcher. Reports saved at locations you s
 - `journalctl` is optional. Without it, hardware inventory still works but current-boot journal checks are unavailable.
 - `modprobe` is optional and used for read-only modalias resolution in `--deep` and `--compatibility`.
 - `modinfo` is optional and used only to inspect candidate module `vermagic` in `--compatibility`.
+- `--module-audit` uses `/proc/modules` and `/sys/module`; no extra executable is required.
 - `unzip` is required only to extract the ZIP release; `tar` can extract TAR.GZ.
 
 No package-manager-specific dependencies are required. DriverLens is intended for Arch Linux, CachyOS, Gentoo, Debian, Ubuntu, Linux Mint, Fedora, openSUSE and other Linux distributions.
@@ -205,13 +229,13 @@ Tests use synthetic sysfs fixtures and mocked command responses. They do not mod
 - It does not modify kernel parameters, firmware, bootloader settings or package state.
 - It does not upload scan data or run a background service.
 - Normal hardware detection does not require root. Journal entries may be restricted by system log permissions.
-- Reports may include PCI/USB hardware IDs, product labels, driver names and matched kernel log lines. Review them before sharing.
+- Reports may include PCI/USB hardware IDs, product labels, driver names, module versions, taint markers and matched kernel log lines. Review them before sharing.
 
 See [SECURITY.md](SECURITY.md) for the security policy.
 
 ## Project status
 
-**0.3.0 — Driver Compatibility Analyzer.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
+**0.4.0 — Loaded Kernel Module Audit.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
 
 ## License
 

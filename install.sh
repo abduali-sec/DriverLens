@@ -47,7 +47,7 @@ chmod 755 "$LAUNCHER_TMP"
 mv -f "$LAUNCHER_TMP" "$LAUNCHER"
 rm -rf "$BACKUP_DIR"
 
-printf '\nDriverLens 0.3.0 installed successfully.\n'
+printf '\nDriverLens 0.4.0 installed successfully.\n'
 printf 'Run: driverlens\n'
 case ":$PATH:" in
     *":$BIN_HOME:"*) ;;

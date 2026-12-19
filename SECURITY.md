@@ -2,7 +2,7 @@
 
 ## Scope
 
-DriverLens is a local, read-only Linux hardware and driver diagnostic tool. It reads sysfs and may inspect current-boot kernel journal messages. Optional compatibility mode invokes `modprobe --resolve-alias` and `modinfo -F vermagic` to inspect metadata.
+DriverLens is a local, read-only Linux hardware and driver diagnostic tool. It reads sysfs and may inspect current-boot kernel journal messages. Optional compatibility mode invokes `modprobe --resolve-alias` and `modinfo -F vermagic` to inspect metadata. Optional module-audit mode reads `/proc/modules` and `/sys/module` only.
 
 ## Reporting a problem
 
@@ -11,13 +11,13 @@ Please report suspected vulnerabilities privately through GitHub's security advi
 ## Data handling
 
 - No telemetry, daemon or network upload is implemented.
-- Reports may include hardware IDs, product labels, driver names, kernel release and matched kernel log lines.
+- Reports may include hardware IDs, product labels, driver names, kernel release, loaded module names/versions/taint markers and matched kernel log lines.
 - Saved reports use owner-only file permissions (`0600`) on supported POSIX filesystems.
 - Review reports before sharing them.
 
 ## Safe operation
 
-Do not run as root for normal scans. DriverLens does not install, remove, reload, bind, unbind or blacklist drivers. It does not modify kernel parameters, firmware, bootloader settings or package state.
+Do not run as root for normal scans. DriverLens does not install, remove, reload, bind, unbind or blacklist drivers. It does not modify kernel parameters, firmware, bootloader settings or package state. Module audit does not load or unload modules.
 
 ## Compatibility mode
 
@@ -26,3 +26,7 @@ Do not run as root for normal scans. DriverLens does not install, remove, reload
 ## Interpretation limits
 
 A driver binding or module metadata match does not certify hardware functionality. An unbound device or missing alias is not automatically defective; built-in drivers, special devices, containers and vendor-specific configurations can affect the result.
+
+## Loaded module audit
+
+`--module-audit` reads the module list and sysfs metadata only. The `O` out-of-tree marker is not automatically unsafe; vendor drivers commonly use it. The `E` unsigned and `F` force-loaded markers are reported as points to investigate, not proof of maliciousness. Missing taint metadata is reported as unknown.

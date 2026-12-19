@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — Loaded Kernel Module Audit
+
+- Added opt-in `--module-audit` for read-only inspection of currently loaded modules.
+- Reads `/proc/modules` and `/sys/module` for state, size, reference count, holders, version and source-version metadata.
+- Preserves per-module taint flags and labels `P` (proprietary), `F` (force-loaded), `C` (staging), `O` (out-of-tree) and `E` (unsigned) markers when exposed by sysfs.
+- Treats out-of-tree modules as informational; unsigned and force-loaded markers are warnings for investigation, not proof of maliciousness.
+- Reports missing per-module taint metadata as unknown instead of implying that no warning markers exist.
+- Added module-audit detail to terminal, JSON and self-contained HTML reports.
+- Upgraded the JSON report schema to version 4 and refreshed installation and usage documentation.
+- Preserved the read-only design; no module is loaded, unloaded, installed, removed, bound or blacklisted.
+- Added synthetic sysfs/procfs tests for metadata parsing, taint classification, malformed inputs, CLI behavior and HTML escaping.
+
+
 ## 0.3.0 — Driver Compatibility Analyzer
 
 - Added a conservative compatibility analysis for unbound PCI devices and USB interfaces.
