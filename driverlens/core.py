@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .compatibility import analyse_compatibility
+from .module_audit import audit_loaded_modules
+from .kernel_security import audit_kernel_security
 from .core_safety import SAFE_MODULE_NAME
 
 
@@ -258,6 +260,8 @@ def build_report(
     journal_note: str | None = None,
     deep: bool = False,
     modules_root: Path = Path("/lib/modules"),
+    module_audit: bool = False,
+    kernel_security: bool = False,
 ) -> dict[str, Any]:
     sysfs_available = sysfs_root.is_dir() and (sysfs_root / "bus").is_dir()
     pci = scan_pci(sysfs_root, deep=deep) if sysfs_available else []
@@ -274,6 +278,8 @@ def build_report(
         journal_note = journal_note or note
     log_summary = analyse_kernel_log(kernel_lines)
     compatibility = analyse_compatibility(pci, usb, kernel_release, deep=deep)
+    module_report = audit_loaded_modules(proc_root, sysfs_root) if module_audit else None
+    security_report = audit_kernel_security(proc_root, sysfs_root) if kernel_security else None
     unbound_pci = [item for item in pci if not item["bound"] and item["modalias_present"]]
     warnings: list[str] = []
     info: list[str] = []
@@ -300,10 +306,22 @@ def build_report(
         info.append("No PCI or USB devices were found; this can be normal in containers or virtual machines")
         if status == "OK":
             status = "INFO"
+    if module_report:
+        if module_report["status"] == "WARN" and status != "FAIL":
+            status = "WARN"
+            warnings.append("loaded module audit found unsigned or force-loaded module taint markers")
+        elif module_report["status"] == "INFO" and status == "OK":
+            status = "INFO"
+    if security_report:
+        if security_report["status"] == "WARN" and status != "FAIL":
+            status = "WARN"
+            warnings.append("kernel security audit found warning-level taint indicators")
+        elif security_report["status"] == "INFO" and status == "OK":
+            status = "INFO"
     alias_resolution = "enabled" if deep and shutil.which("modprobe") else ("unavailable" if deep else "not requested")
 
     return {
-        "schema_version": 3, "application": "DriverLens", "version": "0.3.0",
+        "schema_version": 5, "application": "DriverLens", "version": "0.5.0",
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "system": {
             "kernel": kernel_release, "architecture": platform.machine(),
@@ -317,11 +335,16 @@ def build_report(
             "firmware_warnings": log_summary["firmware_failure_count"],
             "driver_probe_warnings": log_summary["driver_probe_warning_count"],
             "compatibility_status": compatibility["status"],
+            "module_audit_status": module_report["status"] if module_report else None,
+            "modules_out_of_tree": module_report["summary"]["out_of_tree"] if module_report else None,
+            "modules_unsigned": module_report["summary"]["unsigned"] if module_report else None,
+            "kernel_security_status": security_report["status"] if security_report else None,
+            "kernel_tainted": security_report["summary"]["tainted"] if security_report else None,
         },
         "diagnostics": {"deep_alias_resolution": alias_resolution, "sysfs_available": sysfs_available,
                         "modinfo_available": bool(shutil.which("modinfo")) if deep else False},
         "warnings": warnings, "info": info, "pci": pci, "usb": usb, "kernel_log": log_summary,
-        "compatibility": compatibility,
+        "compatibility": compatibility, "module_audit": module_report, "kernel_security": security_report,
         "notes": [
             "A device without a directly bound driver is not automatically broken.",
             "USB drivers are commonly bound to interfaces, not to the parent USB device.",
@@ -368,6 +391,31 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
         )
         for recommendation in compatibility["recommendations"]:
             lines.append(f"  - {recommendation}")
+    module_audit = report.get("module_audit")
+    if module_audit:
+        module_summary = module_audit["summary"]
+        lines.extend(["", "LOADED MODULE AUDIT", f"  Status: {module_audit['status']}"])
+        lines.append(
+            "  Modules: {total} total / {inspected} inspected / {out_of_tree} out-of-tree / "
+            "{unsigned} unsigned / {force_loaded} force-loaded / "
+            "{taint_metadata_missing} without taint metadata".format(**module_summary)
+        )
+        for recommendation in module_audit["recommendations"]:
+            lines.append(f"  - {recommendation}")
+    kernel_security = report.get("kernel_security")
+    if kernel_security:
+        lines.extend(["", "KERNEL SECURITY AUDIT", f"  Status: {kernel_security['status']}"])
+        lines.append(
+            "  Secure Boot: {secure_boot} / Lockdown: {lockdown} / "
+            "Module signature enforcement: {module_signature_enforcement} / "
+            "Module loading disabled: {module_loading_disabled}".format(**kernel_security["summary"])
+        )
+        taint = kernel_security["kernel_taint"]
+        lines.append(f"  Kernel taint: {taint['value'] if taint['value'] is not None else 'unavailable'}")
+        for flag in taint.get("flags", []):
+            lines.append(f"  - Taint {flag['letter']}: {flag['name']} — {flag['description']}")
+        for recommendation in kernel_security["recommendations"]:
+            lines.append(f"  - {recommendation}")
     if verbose:
         if compatibility and compatibility["devices"]:
             lines.extend(["", "COMPATIBILITY DETAILS"])
@@ -397,6 +445,17 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
             candidates = item["candidate_modules"]
             candidate_text = f" / candidates: {', '.join(candidates) or 'none'}" if candidates is not None else ""
             lines.append(f"  {item['id']} — {binding}{candidate_text}")
+        if module_audit and module_audit["modules"]:
+            lines.extend(["", "LOADED MODULE DETAILS"])
+            for item in module_audit["modules"]:
+                markers = ",".join(item["taint_markers"]) or ("none reported" if item["taint_metadata_available"] else "unknown")
+                version = item["version"] or "version unavailable"
+                source_version = f" / srcversion {item['srcversion']}" if item["srcversion"] else ""
+                holders = ",".join(item["holders"]) or "none"
+                lines.append(
+                    f"  {item['name']} — {item['state']} / {item['size_bytes']} bytes / "
+                    f"refcount {item['refcount']} / taint {markers} / {version}{source_version} / holders: {holders}"
+                )
         if report["kernel_log"]["firmware_events"] or report["kernel_log"]["driver_events"]:
             lines.extend(["", "MATCHED KERNEL JOURNAL EVENTS"])
             for event in report["kernel_log"]["firmware_events"] + report["kernel_log"]["driver_events"]:
@@ -435,6 +494,41 @@ def render_html(report: dict[str, Any]) -> str:
     compatibility_recommendations = "".join(
         f"<li>{esc(item)}</li>" for item in compatibility.get("recommendations", [])
     ) or "<li>None</li>"
+    module_audit = report.get("module_audit")
+    module_audit_section = ""
+    if module_audit:
+        module_summary = module_audit.get("summary", {})
+        module_rows = "".join(
+            "<tr>" + "".join(f"<td>{esc(value)}</td>" for value in (
+                item.get("name"), item.get("state"), item.get("size_bytes"),
+                item.get("version") or "—", item.get("srcversion") or "—",
+                (item.get("taint_flags") or "none reported") if item.get("taint_metadata_available") else "unknown",
+                ", ".join(item.get("holders", [])) or "—",
+            )) + "</tr>"
+            for item in module_audit.get("modules", [])
+        ) or '<tr><td colspan="7">No loaded modules available</td></tr>'
+        module_recommendations = "".join(
+            f"<li>{esc(item)}</li>" for item in module_audit.get("recommendations", [])
+        ) or "<li>None</li>"
+        module_audit_section = f'''<section class="card"><h2>Loaded module audit — {esc(module_audit.get("status", "INFO"))}</h2>
+<p>{module_summary.get("total", 0)} loaded · {module_summary.get("out_of_tree", 0)} out-of-tree · {module_summary.get("unsigned", 0)} unsigned · {module_summary.get("force_loaded", 0)} force-loaded · {module_summary.get("taint_metadata_missing", 0)} without taint metadata</p>
+<table><thead><tr><th>Module</th><th>State</th><th>Size</th><th>Version</th><th>Source version</th><th>Taint</th><th>Holders</th></tr></thead><tbody>{module_rows}</tbody></table><ul>{module_recommendations}</ul></section>'''
+    kernel_security = report.get("kernel_security")
+    kernel_security_section = ""
+    if kernel_security:
+        sec_summary = kernel_security.get("summary", {})
+        taint_flags = kernel_security.get("kernel_taint", {}).get("flags", [])
+        taint_rows = "".join(
+            f"<tr><td>{esc(flag.get('letter'))}</td><td>{esc(flag.get('name'))}</td><td>{esc(flag.get('description'))}</td><td>{esc(flag.get('severity'))}</td></tr>"
+            for flag in taint_flags
+        ) or '<tr><td colspan="4">No known taint flags</td></tr>'
+        sec_recommendations = "".join(
+            f"<li>{esc(item)}</li>" for item in kernel_security.get("recommendations", [])
+        ) or "<li>None</li>"
+        kernel_security_section = f'''<section class="card"><h2>Kernel security audit — {esc(kernel_security.get("status", "INFO"))}</h2>
+<p>Secure Boot: {esc(sec_summary.get("secure_boot"))} · Lockdown: {esc(sec_summary.get("lockdown"))} · Module signature enforcement: {esc(sec_summary.get("module_signature_enforcement"))} · Module loading disabled: {esc(sec_summary.get("module_loading_disabled"))}</p>
+<p>Kernel taint value: {esc(kernel_security.get("kernel_taint", {}).get("value"))}</p>
+<table><thead><tr><th>Flag</th><th>Indicator</th><th>Meaning</th><th>Severity</th></tr></thead><tbody>{taint_rows}</tbody></table><ul>{sec_recommendations}</ul></section>'''
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DriverLens {esc(report['version'])} report</title>
@@ -460,6 +554,8 @@ h1{{margin:0;font-size:28px}}h2{{font-size:17px;margin:0 0 12px}}p,.muted{{color
 <p>Mode: {esc(compatibility.get('mode', 'basic'))}. Candidate matches are evidence only, not a guarantee of functionality.</p>
 <table><thead><tr><th>Bus</th><th>Device</th><th>Assessment</th><th>Bound driver</th><th>Candidate checks</th></tr></thead><tbody>{compatibility_rows}</tbody></table>
 <ul>{compatibility_recommendations}</ul></section>
+{module_audit_section}
+{kernel_security_section}
 <section class="card"><h2>Warnings</h2><ul>{warning_list}</ul></section>
 <section class="card"><h2>Information</h2><ul>{info_list}</ul></section>
 <footer>Read-only diagnostic report. A missing direct driver binding is not automatically a fault. Review this report before sharing hardware identifiers.</footer>

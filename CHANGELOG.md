@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 — Kernel Security Posture Audit
+
+- Added `driverlens --kernel-security` to inspect kernel taint, EFI Secure Boot state, lockdown mode, module signature enforcement and module-loading policy.
+- Added `driverlens --security-audit` to run the loaded-module and kernel-security audits together.
+- Added structured JSON and offline HTML output for security posture findings.
+- Unknown and inaccessible kernel interfaces remain explicitly unknown; missing EFI data is never interpreted as Secure Boot being disabled.
+- Decodes documented kernel taint bits and preserves unknown future/vendor bits.
+- Added synthetic fixture tests for UEFI, legacy boot, policy availability, taint decoding, CLI exit behavior and HTML escaping.
+- Bumped the JSON report schema to version 5.
+- All checks remain read-only.
+
+## 0.4.0 — Loaded Kernel Module Audit
+
+- Added opt-in `--module-audit` for read-only inspection of currently loaded modules.
+- Reads `/proc/modules` and `/sys/module` for state, size, reference count, holders, version and source-version metadata.
+- Preserves per-module taint flags and labels `P` (proprietary), `F` (force-loaded), `C` (staging), `O` (out-of-tree) and `E` (unsigned) markers when exposed by sysfs.
+- Treats out-of-tree modules as informational; unsigned and force-loaded markers are warnings for investigation, not proof of maliciousness.
+- Reports missing per-module taint metadata as unknown instead of implying that no warning markers exist.
+- Added module-audit detail to terminal, JSON and self-contained HTML reports.
+- Upgraded the JSON report schema to version 4 and refreshed installation and usage documentation.
+- Preserved the read-only design; no module is loaded, unloaded, installed, removed, bound or blacklisted.
+- Added synthetic sysfs/procfs tests for metadata parsing, taint classification, malformed inputs, CLI behavior and HTML escaping.
+
+
 ## 0.3.0 — Driver Compatibility Analyzer
 
 - Added a conservative compatibility analysis for unbound PCI devices and USB interfaces.

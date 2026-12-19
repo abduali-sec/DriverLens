@@ -1,36 +1,31 @@
-# DriverLens 0.3.0 — Driver Compatibility Analyzer
+# DriverLens 0.5.0 — Kernel Security Posture Audit
 
-DriverLens 0.3.0 adds a conservative compatibility analysis layer on top of the PCI/USB inventory introduced in 0.2.0.
+DriverLens 0.5.0 expands the read-only Linux diagnostic workflow with a focused kernel security posture audit.
 
 ## What's new
 
-- `driverlens --compatibility` resolves device modaliases with `modprobe --resolve-alias`.
-- Candidate module metadata is inspected with `modinfo -F vermagic` when available.
-- Candidate vermagic is compared with the running kernel release.
-- Reports distinguish bound drivers, matching candidates, kernel mismatches, no alias match, unavailable alias resolution, bridge/core-managed devices, unavailable metadata and devices that cannot be assessed.
-- Text, JSON and offline HTML reports include compatibility details and actionable recommendations.
-- JSON report schema is now version 3.
+- `driverlens --kernel-security` inspects kernel taint, Secure Boot, lockdown mode, module signature enforcement and module-loading policy.
+- `driverlens --security-audit` runs the loaded-module audit and kernel-security audit together.
+- JSON and self-contained offline HTML reports include the additional findings.
+- Kernel taint bits are decoded using the documented Linux bit assignments; unknown bits are preserved for future kernels and vendor extensions.
+- Missing EFI/efivarfs, securityfs or procfs data is reported as unknown/not applicable, not silently treated as disabled or clean.
+- The JSON report schema is now version 5.
 
 ## Quick start
 
 ```bash
 chmod +x install.sh
 ./install.sh
-driverlens
-```
 
-## Compatibility analysis
-
-```bash
-driverlens --compatibility
-driverlens --compatibility --json
-driverlens --compatibility --html-report driverlens-compatibility.html
+driverlens --kernel-security
+driverlens --security-audit
+driverlens --security-audit --save-report security-audit.json --html-report security-audit.html
 ```
 
 ## Safety
 
-DriverLens remains read-only. `modprobe --resolve-alias` and `modinfo` inspect metadata only. The application never loads, unloads, installs, removes, binds, or blacklists a driver. A matching module alias/vermagic is evidence, not proof that a device will function correctly.
+DriverLens remains strictly read-only. It does not modify Secure Boot variables, kernel lockdown, sysctls or module policy. It never installs, removes, loads, unloads, binds, unbinds or blacklists drivers. Disabled Secure Boot or lockdown is context-dependent and is not automatically reported as a vulnerability.
 
 ## Testing
 
-The release test suite covers synthetic sysfs fixtures, module metadata outcomes, missing optional tools, timeout handling, report escaping, private report permissions and CLI behavior.
+The test suite uses synthetic `/proc` and `/sys` fixtures. It covers UEFI and legacy boot cases, missing policy interfaces, kernel-taint bit decoding, unknown future bits, report escaping, private report permissions and CLI behavior. Tests do not change the host kernel or real devices.
