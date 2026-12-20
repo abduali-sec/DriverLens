@@ -298,7 +298,7 @@ See [SECURITY.md](SECURITY.md) for the security policy.
 
 ## License
 
-No license has been selected yet. Until a license is added, do not assume that the source is offered for unrestricted reuse or redistribution.
+DriverLens is distributed under the terms of the [MIT License](LICENSE).
 
 ---
 
