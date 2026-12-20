@@ -1,31 +1,31 @@
-# DriverLens 0.5.0 — Kernel Security Posture Audit
+# DriverLens 0.7.0 — Hardware Telemetry Snapshot
 
-DriverLens 0.5.0 expands the read-only Linux diagnostic workflow with a focused kernel security posture audit.
+DriverLens 0.7.0 adds an opt-in, one-shot hardware telemetry snapshot while preserving the project's read-only, standard-library-only design.
 
 ## What's new
 
-- `driverlens --kernel-security` inspects kernel taint, Secure Boot, lockdown mode, module signature enforcement and module-loading policy.
-- `driverlens --security-audit` runs the loaded-module audit and kernel-security audit together.
-- JSON and self-contained offline HTML reports include the additional findings.
-- Kernel taint bits are decoded using the documented Linux bit assignments; unknown bits are preserved for future kernels and vendor extensions.
-- Missing EFI/efivarfs, securityfs or procfs data is reported as unknown/not applicable, not silently treated as disabled or clean.
-- The JSON report schema is now version 5.
+- `driverlens --telemetry` and alias `driverlens --performance-snapshot` take a point-in-time local snapshot.
+- hwmon temperatures, fan RPM and power sensor values are collected when the kernel exposes them.
+- DRM GPU information includes PCI vendor/device IDs, bound driver, GPU busy percentage and VRAM totals/usage when available.
+- Network telemetry includes non-loopback interface operational state, carrier, speed and duplex.
+- IP addresses, MAC addresses, SSIDs, packet contents and credentials are not collected.
+- Text, JSON and self-contained HTML reports include the snapshot.
+- Missing sensor data is reported as unavailable/INFO, not as a fault. Telemetry does not change the overall system health status.
+- JSON report schema is version 6.
 
 ## Quick start
 
 ```bash
 chmod +x install.sh
 ./install.sh
-
-driverlens --kernel-security
-driverlens --security-audit
-driverlens --security-audit --save-report security-audit.json --html-report security-audit.html
+driverlens --telemetry
+driverlens --telemetry --save-report telemetry.json --html-report telemetry.html
 ```
+
+## Validation and limitations
+
+Telemetry is a one-time reading, not continuous monitoring, a performance benchmark or a fan-control feature. Sensor support varies by device, driver and kernel. No universal temperature safety threshold is assumed. Values are bounded and validated before inclusion; malformed or out-of-range readings are omitted.
 
 ## Safety
 
-DriverLens remains strictly read-only. It does not modify Secure Boot variables, kernel lockdown, sysctls or module policy. It never installs, removes, loads, unloads, binds, unbinds or blacklists drivers. Disabled Secure Boot or lockdown is context-dependent and is not automatically reported as a vulnerability.
-
-## Testing
-
-The test suite uses synthetic `/proc` and `/sys` fixtures. It covers UEFI and legacy boot cases, missing policy interfaces, kernel-taint bit decoding, unknown future bits, report escaping, private report permissions and CLI behavior. Tests do not change the host kernel or real devices.
+DriverLens remains read-only. It does not load/unload modules, write sysfs, change fan speeds, alter network settings, run background services or upload reports.

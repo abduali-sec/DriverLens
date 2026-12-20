@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 — Hardware Telemetry Snapshot
+
+- Added opt-in `--telemetry` / `--performance-snapshot` for a one-time local hardware telemetry snapshot.
+- Reads hwmon temperature, fan RPM and power values when exported by the kernel and device driver.
+- Reads DRM GPU PCI IDs, driver binding, GPU busy percentage and VRAM totals/usage when available.
+- Reads non-loopback network interface state, carrier, speed and duplex without reading IP or MAC addresses.
+- Adds telemetry summaries to terminal, JSON and self-contained HTML reports; missing values remain informational and do not affect the overall health status.
+- Applies bounds and format checks to sysfs numeric values and limits the number of reported devices/sensors.
+- Bumps the JSON report schema to version 6.
+- Keeps collection opt-in, one-shot and read-only; no background service, network upload, benchmark or fan control is added.
+
 ## 0.5.0 — Kernel Security Posture Audit
 
 - Added `driverlens --kernel-security` to inspect kernel taint, EFI Secure Boot state, lockdown mode, module signature enforcement and module-loading policy.

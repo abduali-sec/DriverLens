@@ -2,15 +2,15 @@
 
 # DriverLens
 
-### Linux Driver Health, Compatibility & Module Auditor
+### Linux Driver Health, Compatibility, Security & Telemetry Auditor
 
-**See what Linux detected, which driver is attached, and whether candidate modules match your kernel, and whether loaded modules expose warning taint markers.**
+**Inspect hardware bindings, kernel-module compatibility, security posture and a one-shot hardware telemetry snapshot.**
 
 ![Linux](https://img.shields.io/badge/platform-Linux-222222?logo=linux&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-success)
 ![Mode](https://img.shields.io/badge/mode-read--only-blue)
-![Version](https://img.shields.io/badge/version-0.5.0-informational)
+![Version](https://img.shields.io/badge/version-0.7.0-informational)
 
 [**Download latest release**](https://github.com/abduali-sec/DriverLens/releases/latest) · [Quick install](#quick-install) · [Compatibility analysis](#driver-compatibility-analysis) · [Report a problem](https://github.com/abduali-sec/DriverLens/issues)
 
@@ -25,8 +25,9 @@ DriverLens is a lightweight Linux utility for hardware inventory, driver diagnos
 3. **Did the current boot log report firmware or driver-probe problems?**
 4. **For an unbound device, does the current kernel's module alias database contain a candidate whose `vermagic` matches the running kernel?**
 5. **Which loadable kernel modules are active, and does sysfs expose out-of-tree or unsigned taint markers?**
+6. **What temperatures, fan speeds, GPU load/VRAM and network-link state does sysfs expose right now?**
 
-DriverLens uses Python's standard library and Linux sysfs. No `pip`, database, daemon, telemetry or heavyweight GUI is required. Normal scans are read-only and do not require root.
+DriverLens uses Python's standard library and Linux sysfs. No `pip`, database, daemon, telemetry upload or heavyweight GUI is required. Optional hardware telemetry is a one-time local snapshot, not a background monitor. Normal scans are read-only and do not require root.
 
 ## Quick install
 
@@ -50,8 +51,8 @@ sudo dnf install unzip python3
 
 Then on any supported distribution:
 
-1. Download **`DriverLens-0.5.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
-2. Extract it and open a terminal in the extracted `DriverLens-0.5.0` directory.
+1. Download **`DriverLens-0.7.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
+2. Extract it and open a terminal in the extracted `DriverLens-0.7.0` directory.
 3. Install for your current user and launch:
 
 ```bash
@@ -161,6 +162,28 @@ A warning-level kernel taint (for example, unsigned/force-loaded modules, a kern
 
 The audit does not verify the full boot chain, firmware trust databases, certificate chains or kernel configuration completeness. It never writes sysctls, EFI variables or lockdown controls and never changes module policy.
 
+## Hardware telemetry snapshot
+
+Collect a one-time snapshot of sensor and interface values exposed by the running kernel:
+
+```bash
+# Temperatures, fan RPM, power sensors, GPU load/VRAM and network link state
+driverlens --telemetry
+
+# JSON or a saved offline HTML report
+driverlens --telemetry --json
+driverlens --telemetry --save-report telemetry.json \
+  --html-report telemetry.html
+```
+
+`--performance-snapshot` is an alias for `--telemetry`. The snapshot reads:
+
+- hwmon temperature (`temp*_input`), fan (`fan*_input`) and power (`power*_input` / `power*_average`) sensors when exposed;
+- DRM GPU PCI IDs, driver name, `gpu_busy_percent` and VRAM totals/usage when the driver exports those attributes;
+- non-loopback network interface operational state, carrier, speed and duplex.
+
+This is a point-in-time reading, not continuous sampling, a benchmark or a fan-control feature. Sensor support varies by hardware, driver and kernel. The tool does not assume a universal safe temperature threshold. It does not read IP addresses, MAC addresses, wireless SSIDs, traffic contents or network credentials. Missing metrics are reported as unavailable, not as a device fault.
+
 ## What it checks
 
 | Area | What is inspected | How to interpret it |
@@ -170,6 +193,7 @@ The audit does not verify the full boot chain, firmware trust databases, certifi
 | Driver metadata | Bound driver, associated module, module candidates and `vermagic` when available | Candidates are hints; a match does not guarantee hardware function |
 | Kernel modules | Loaded module count, active module state/version, holders and sysfs taint markers in `--module-audit` mode | Missing metadata is unknown; out-of-tree is informational; unsigned markers need investigation |
 | Kernel security | Kernel taint, Secure Boot, lockdown, signature enforcement and module-loading policy in `--kernel-security` mode | Missing interfaces are unknown; disabled policy is context-dependent |
+| Hardware telemetry | One-time hwmon temperature/fan/power values, DRM GPU load/VRAM and network link state in `--telemetry` mode | Only values exposed by sysfs are shown; missing sensors are not failures |
 | Firmware | Current-boot kernel journal messages matching common firmware-load failures | A warning needs context and may be transient |
 | Driver probes | Common kernel messages about failed probes or USB enumeration | A warning may be transient or unrelated to a currently used device |
 
@@ -187,6 +211,9 @@ The audit does not verify the full boot chain, firmware trust databases, certifi
 | `driverlens --module-audit --verbose` | List module versions, holders and taint markers |
 | `driverlens --kernel-security` | Inspect Secure Boot, lockdown, signature enforcement and kernel taint |
 | `driverlens --security-audit` | Run both module and kernel-security audits |
+| `driverlens --telemetry` | Take a one-time temperature, fan, power, GPU and network snapshot |
+| `driverlens --performance-snapshot` | Alias for `--telemetry` |
+| `driverlens --telemetry --html-report telemetry.html` | Save the telemetry snapshot in offline HTML |
 | `driverlens --json` | Print the full basic report as JSON |
 | `driverlens --save-report report.json` | Save a local JSON report with owner-only permissions |
 | `driverlens --html-report report.html` | Save a self-contained HTML report with owner-only permissions |
@@ -216,7 +243,7 @@ The main health summary uses:
 - **WARN** — possible firmware-load or driver-probe issue was found in the current boot journal.
 - **FAIL** — required sysfs device information could not be inspected.
 
-The separate compatibility, module-audit and kernel-security summaries use `OK`, `INFO` or `WARN`. A candidate mismatch/no alias match, an unsigned-module marker, a force-loaded marker or warning-level kernel taint is a reason to investigate, not a definitive diagnosis. An out-of-tree module alone is informational. Exit code for `--compatibility`, `--module-audit`, `--kernel-security` or `--security-audit` is `1` when a requested section is `WARN`, `0` for `OK`/`INFO`, and `2` for a fatal CLI/report error.
+The separate compatibility, module-audit and kernel-security summaries use `OK`, `INFO` or `WARN`. Telemetry has its own `OK`/`INFO` status and does not change the overall health result. A candidate mismatch/no alias match, an unsigned-module marker, a force-loaded marker or warning-level kernel taint is a reason to investigate, not a definitive diagnosis. An out-of-tree module alone is informational. Exit code for `--compatibility`, `--module-audit`, `--kernel-security` or `--security-audit` is `1` when a requested section is `WARN`, `0` for `OK`/`INFO`, and `2` for a fatal CLI/report error.
 
 These labels are triage hints, not a certified hardware health score. A clean result does not prove that every device works correctly or that every driver is optimal.
 
@@ -239,6 +266,7 @@ Uninstall removes the application and launcher. Reports saved at locations you s
 - `modinfo` is optional and used only to inspect candidate module `vermagic` in `--compatibility`.
 - `--module-audit` uses `/proc/modules` and `/sys/module`; no extra executable is required.
 - `--kernel-security` reads selected `/proc` and `/sys` interfaces; no extra executable is required.
+- `--telemetry` reads hwmon, DRM and network sysfs attributes; no extra executable is required.
 - `unzip` is required only to extract the ZIP release; `tar` can extract TAR.GZ.
 
 No package-manager-specific dependencies are required. DriverLens is intended for Arch Linux, CachyOS, Gentoo, Debian, Ubuntu, Linux Mint, Fedora, openSUSE and other Linux distributions.
@@ -260,13 +288,13 @@ Tests use synthetic sysfs fixtures and mocked command responses. They do not mod
 - It does not modify kernel parameters, firmware, bootloader settings or package state.
 - It does not upload scan data or run a background service.
 - Normal hardware detection does not require root. Journal entries may be restricted by system log permissions.
-- Reports may include PCI/USB hardware IDs, product labels, driver names, module versions, taint markers and matched kernel log lines. Review them before sharing.
+- Reports may include PCI/USB hardware IDs, product labels, driver names, module versions, taint markers, sensor labels/readings, network interface names and matched kernel log lines. It does not include network addresses. Review them before sharing.
 
 See [SECURITY.md](SECURITY.md) for the security policy.
 
 ## Project status
 
-**0.5.0 — Kernel Security Posture Audit.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
+**0.7.0 — Hardware Telemetry Snapshot.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
 
 ## License
 

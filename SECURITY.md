@@ -10,7 +10,7 @@ Please report suspected vulnerabilities privately through GitHub's security advi
 
 ## Data handling
 
-- No telemetry, daemon or network upload is implemented.
+- No background telemetry service, daemon or network upload is implemented. Optional `--telemetry` performs a one-time local sysfs snapshot only.
 - Reports may include hardware IDs, product labels, driver names, kernel release, loaded module names/versions/taint markers and matched kernel log lines.
 - Saved reports use owner-only file permissions (`0600`) on supported POSIX filesystems.
 - Review reports before sharing them.
@@ -35,3 +35,7 @@ A driver binding or module metadata match does not certify hardware functionalit
 
 The `--kernel-security` and `--security-audit` modes read selected `/proc` and `/sys` interfaces, including the kernel taint value, Secure Boot EFI variable (when exposed), lockdown mode, module signature enforcement and module-loading policy. They do not write to these interfaces. Missing or inaccessible values are reported as unknown/not applicable rather than inferred. Findings are diagnostic signals, not a complete boot-chain or platform-security certification.
 
+
+## Hardware telemetry snapshot
+
+The opt-in `--telemetry` mode reads selected hwmon, DRM and network-interface sysfs attributes. It does not read IP/MAC addresses, SSIDs, packet contents or credentials. It does not write sysfs, change fan speeds, reconfigure networking or run continuously. Sensor labels and readings may identify hardware models or operating conditions; review saved reports before sharing.

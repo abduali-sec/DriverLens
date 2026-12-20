@@ -144,7 +144,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         encoded = json.dumps(report)
         self.assertIn("DriverLens", encoded)
-        self.assertEqual(report["schema_version"], 5)
+        self.assertEqual(report["schema_version"], 6)
 
     def test_save_report_has_private_permissions(self):
         destination = self.root / "report.json"
@@ -158,7 +158,7 @@ class DriverLensTests(unittest.TestCase):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
         _write_html(report, destination)
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-        self.assertIn("DriverLens 0.5.0", destination.read_text())
+        self.assertIn("DriverLens 0.7.0", destination.read_text())
 
     def test_html_renderer_escapes_hardware_labels(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules")
@@ -242,8 +242,8 @@ class DriverLensTests(unittest.TestCase):
         self.assertIn("<!doctype html>", destination.read_text().lower())
         self.assertEqual(code, 0)
 
-    def test_version_is_0_5_0(self):
-        self.assertEqual(__version__, "0.5.0")
+    def test_version_is_0_7_0(self):
+        self.assertEqual(__version__, "0.7.0")
 
     def test_empty_inventory_is_info_not_false_clean_compatibility(self):
         result = analyse_compatibility([], {"interface_details": []}, "6.12.0", deep=True)
@@ -362,7 +362,7 @@ class DriverLensTests(unittest.TestCase):
         with patch("driverlens.cli.build_report", return_value=report) as mocked, \
              patch("sys.stdout.isatty", return_value=False):
             code = main(["--compatibility", "--no-color"])
-        mocked.assert_called_once_with(deep=True, module_audit=False, kernel_security=False)
+        mocked.assert_called_once_with(deep=True, module_audit=False, kernel_security=False, telemetry=False)
         self.assertEqual(code, 0)
 
     def test_compatibility_cli_returns_one_for_compatibility_warning(self):
@@ -457,7 +457,7 @@ class DriverLensTests(unittest.TestCase):
         audited = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True)
         self.assertIsNone(plain["module_audit"])
         self.assertIsNotNone(audited["module_audit"])
-        self.assertEqual(audited["schema_version"], 5)
+        self.assertEqual(audited["schema_version"], 6)
 
     def test_unsigned_module_audit_promotes_overall_report_status_to_warn(self):
         self.add_module(taint="E")
@@ -470,7 +470,7 @@ class DriverLensTests(unittest.TestCase):
         with patch("driverlens.cli.build_report", return_value=report) as mocked, \
              patch("sys.stdout.isatty", return_value=False):
             code = main(["--module-audit", "--no-color"])
-        mocked.assert_called_once_with(deep=False, module_audit=True, kernel_security=False)
+        mocked.assert_called_once_with(deep=False, module_audit=True, kernel_security=False, telemetry=False)
         self.assertEqual(code, 0)
 
     def test_module_audit_cli_returns_one_for_unsigned_marker(self):
@@ -593,21 +593,21 @@ class DriverLensTests(unittest.TestCase):
         audited = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", kernel_security=True)
         self.assertIsNone(plain["kernel_security"])
         self.assertIsNotNone(audited["kernel_security"])
-        self.assertEqual(audited["schema_version"], 5)
+        self.assertEqual(audited["schema_version"], 6)
 
     def test_kernel_security_cli_requests_audit_and_returns_warning_code(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", kernel_security=True)
         report["kernel_security"]["status"] = "WARN"
         with patch("driverlens.cli.build_report", return_value=report) as mocked, patch("sys.stdout.isatty", return_value=False):
             code = main(["--kernel-security", "--no-color"])
-        mocked.assert_called_once_with(deep=False, module_audit=False, kernel_security=True)
+        mocked.assert_called_once_with(deep=False, module_audit=False, kernel_security=True, telemetry=False)
         self.assertEqual(code, 1)
 
     def test_security_audit_runs_both_sections(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", module_audit=True, kernel_security=True)
         with patch("driverlens.cli.build_report", return_value=report) as mocked, patch("sys.stdout.isatty", return_value=False):
             main(["--security-audit", "--no-color"])
-        mocked.assert_called_once_with(deep=False, module_audit=True, kernel_security=True)
+        mocked.assert_called_once_with(deep=False, module_audit=True, kernel_security=True, telemetry=False)
 
     def test_html_report_contains_kernel_security_section_and_escapes_values(self):
         report = build_report(self.sysfs, self.proc, kernel_lines=[], modules_root=self.root / "modules", kernel_security=True)

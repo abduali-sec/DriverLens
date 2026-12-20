@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from .compatibility import analyse_compatibility
 from .module_audit import audit_loaded_modules
 from .kernel_security import audit_kernel_security
+from .telemetry import collect_telemetry
 from .core_safety import SAFE_MODULE_NAME
 
 
@@ -262,6 +263,7 @@ def build_report(
     modules_root: Path = Path("/lib/modules"),
     module_audit: bool = False,
     kernel_security: bool = False,
+    telemetry: bool = False,
 ) -> dict[str, Any]:
     sysfs_available = sysfs_root.is_dir() and (sysfs_root / "bus").is_dir()
     pci = scan_pci(sysfs_root, deep=deep) if sysfs_available else []
@@ -280,6 +282,7 @@ def build_report(
     compatibility = analyse_compatibility(pci, usb, kernel_release, deep=deep)
     module_report = audit_loaded_modules(proc_root, sysfs_root) if module_audit else None
     security_report = audit_kernel_security(proc_root, sysfs_root) if kernel_security else None
+    telemetry_report = collect_telemetry(sysfs_root) if telemetry else None
     unbound_pci = [item for item in pci if not item["bound"] and item["modalias_present"]]
     warnings: list[str] = []
     info: list[str] = []
@@ -321,7 +324,7 @@ def build_report(
     alias_resolution = "enabled" if deep and shutil.which("modprobe") else ("unavailable" if deep else "not requested")
 
     return {
-        "schema_version": 5, "application": "DriverLens", "version": "0.5.0",
+        "schema_version": 6, "application": "DriverLens", "version": "0.7.0",
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "system": {
             "kernel": kernel_release, "architecture": platform.machine(),
@@ -340,11 +343,13 @@ def build_report(
             "modules_unsigned": module_report["summary"]["unsigned"] if module_report else None,
             "kernel_security_status": security_report["status"] if security_report else None,
             "kernel_tainted": security_report["summary"]["tainted"] if security_report else None,
+            "telemetry_status": telemetry_report["status"] if telemetry_report else None,
         },
         "diagnostics": {"deep_alias_resolution": alias_resolution, "sysfs_available": sysfs_available,
                         "modinfo_available": bool(shutil.which("modinfo")) if deep else False},
         "warnings": warnings, "info": info, "pci": pci, "usb": usb, "kernel_log": log_summary,
         "compatibility": compatibility, "module_audit": module_report, "kernel_security": security_report,
+        "telemetry": telemetry_report,
         "notes": [
             "A device without a directly bound driver is not automatically broken.",
             "USB drivers are commonly bound to interfaces, not to the parent USB device.",
@@ -416,6 +421,42 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
             lines.append(f"  - Taint {flag['letter']}: {flag['name']} — {flag['description']}")
         for recommendation in kernel_security["recommendations"]:
             lines.append(f"  - {recommendation}")
+    telemetry = report.get("telemetry")
+    if telemetry:
+        tele_summary = telemetry["summary"]
+        lines.extend(["", "HARDWARE TELEMETRY SNAPSHOT", f"  Status: {telemetry['status']} / Sampled: {telemetry['sampled_at']}"])
+        lines.append(
+            "  Sensors: {temperature_sensors} temperatures / {fan_sensors} fans / "
+            "{power_sensors} power readings / {gpus} GPUs / {network_interfaces} network interfaces / "
+            "{metrics_available} values".format(**tele_summary)
+        )
+        for item in telemetry["temperatures"]:
+            lines.append(f"  Temperature {item['source']} / {item['label']}: {item['celsius']:.1f} °C")
+        for item in telemetry["fans"]:
+            lines.append(f"  Fan {item['source']} / {item['label']}: {item['rpm']} RPM")
+        for item in telemetry["power"]:
+            lines.append(f"  Power {item['source']} / {item['label']}: {item['watts']:.3f} W")
+        for item in telemetry["gpus"]:
+            values = []
+            if item["driver"]:
+                values.append(f"driver {item['driver']}")
+            if item["busy_percent"] is not None:
+                values.append(f"GPU load {item['busy_percent']}%")
+            if item["vram_total_bytes"] is not None:
+                used = item["vram_used_bytes"]
+                values.append(f"VRAM {used if used is not None else 'unknown'}/{item['vram_total_bytes']} bytes")
+            lines.append(f"  GPU {item['id']} [{item['vendor_id']}:{item['device_id']}] — " + (", ".join(values) or "no live metrics exported"))
+        for item in telemetry["network"]:
+            values = [f"state {item['operstate'] or 'unknown'}"]
+            if item["carrier"] is not None:
+                values.append(f"carrier {'yes' if item['carrier'] else 'no'}")
+            if item["speed_mbps"] is not None:
+                values.append(f"{item['speed_mbps']} Mbps")
+            if item["duplex"]:
+                values.append(f"{item['duplex']} duplex")
+            lines.append(f"  Network {item['interface']}: " + ", ".join(values))
+        for note in telemetry["notes"]:
+            lines.append(f"  i {note}")
     if verbose:
         if compatibility and compatibility["devices"]:
             lines.extend(["", "COMPATIBILITY DETAILS"])
@@ -529,6 +570,34 @@ def render_html(report: dict[str, Any]) -> str:
 <p>Secure Boot: {esc(sec_summary.get("secure_boot"))} · Lockdown: {esc(sec_summary.get("lockdown"))} · Module signature enforcement: {esc(sec_summary.get("module_signature_enforcement"))} · Module loading disabled: {esc(sec_summary.get("module_loading_disabled"))}</p>
 <p>Kernel taint value: {esc(kernel_security.get("kernel_taint", {}).get("value"))}</p>
 <table><thead><tr><th>Flag</th><th>Indicator</th><th>Meaning</th><th>Severity</th></tr></thead><tbody>{taint_rows}</tbody></table><ul>{sec_recommendations}</ul></section>'''
+    telemetry = report.get("telemetry")
+    telemetry_section = ""
+    if telemetry:
+        tele_summary = telemetry.get("summary", {})
+        temperature_rows = "".join(
+            f"<tr><td>{esc(item.get('source'))}</td><td>{esc(item.get('label'))}</td><td>{esc(item.get('celsius'))} °C</td></tr>"
+            for item in telemetry.get("temperatures", [])
+        ) or '<tr><td colspan="3">No temperature sensors exposed</td></tr>'
+        fan_rows = "".join(
+            f"<tr><td>{esc(item.get('source'))}</td><td>{esc(item.get('label'))}</td><td>{esc(item.get('rpm'))} RPM</td></tr>"
+            for item in telemetry.get("fans", [])
+        ) or '<tr><td colspan="3">No fan sensors exposed</td></tr>'
+        gpu_rows = "".join(
+            f"<tr><td>{esc(item.get('id'))}</td><td>{esc(item.get('vendor_id'))}:{esc(item.get('device_id'))}</td><td>{esc(item.get('driver'))}</td><td>{esc(item.get('busy_percent')) if item.get('busy_percent') is not None else '—'}</td><td>{esc(item.get('vram_used_bytes')) if item.get('vram_used_bytes') is not None else '—'} / {esc(item.get('vram_total_bytes')) if item.get('vram_total_bytes') is not None else '—'}</td></tr>"
+            for item in telemetry.get("gpus", [])
+        ) or '<tr><td colspan="5">No GPU device exposed</td></tr>'
+        network_rows = "".join(
+            f"<tr><td>{esc(item.get('interface'))}</td><td>{esc(item.get('operstate'))}</td><td>{esc(item.get('carrier'))}</td><td>{esc(item.get('speed_mbps'))}</td><td>{esc(item.get('duplex'))}</td></tr>"
+            for item in telemetry.get("network", [])
+        ) or '<tr><td colspan="5">No non-loopback network interfaces exposed</td></tr>'
+        tele_notes = "".join(f"<li>{esc(item)}</li>" for item in telemetry.get("notes", []))
+        telemetry_section = f'''<section class="card"><h2>Hardware telemetry snapshot — {esc(telemetry.get("status"))}</h2>
+<p>One-time sample: {esc(telemetry.get("sampled_at"))}. This is not continuous monitoring or a benchmark.</p>
+<div class="grid"><div class="metric"><b>{tele_summary.get('temperature_sensors', 0)}</b><span>Temperature sensors</span></div><div class="metric"><b>{tele_summary.get('fan_sensors', 0)}</b><span>Fan sensors</span></div><div class="metric"><b>{tele_summary.get('gpus', 0)}</b><span>GPUs</span></div><div class="metric"><b>{tele_summary.get('network_interfaces', 0)}</b><span>Network interfaces</span></div></div>
+<h3>Temperatures</h3><table><thead><tr><th>Source</th><th>Sensor</th><th>Reading</th></tr></thead><tbody>{temperature_rows}</tbody></table>
+<h3>Fans</h3><table><thead><tr><th>Source</th><th>Sensor</th><th>Reading</th></tr></thead><tbody>{fan_rows}</tbody></table>
+<h3>GPUs</h3><table><thead><tr><th>Device</th><th>Vendor:Device</th><th>Driver</th><th>Load %</th><th>VRAM used / total (bytes)</th></tr></thead><tbody>{gpu_rows}</tbody></table>
+<h3>Network interfaces</h3><table><thead><tr><th>Interface</th><th>State</th><th>Carrier</th><th>Speed Mbps</th><th>Duplex</th></tr></thead><tbody>{network_rows}</tbody></table><ul>{tele_notes}</ul></section>'''
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DriverLens {esc(report['version'])} report</title>
@@ -556,6 +625,7 @@ h1{{margin:0;font-size:28px}}h2{{font-size:17px;margin:0 0 12px}}p,.muted{{color
 <ul>{compatibility_recommendations}</ul></section>
 {module_audit_section}
 {kernel_security_section}
+{telemetry_section}
 <section class="card"><h2>Warnings</h2><ul>{warning_list}</ul></section>
 <section class="card"><h2>Information</h2><ul>{info_list}</ul></section>
 <footer>Read-only diagnostic report. A missing direct driver binding is not automatically a fault. Review this report before sharing hardware identifiers.</footer>

@@ -50,7 +50,7 @@ def make_parser() -> argparse.ArgumentParser:
         prog="driverlens",
         description="Read-only Linux driver and firmware diagnostics. No root or pip required.",
         epilog=("Examples: driverlens | driverlens --verbose | driverlens --deep "
-                "| driverlens --compatibility | driverlens --module-audit --verbose | driverlens --kernel-security | driverlens --security-audit | driverlens --json | driverlens --save-report report.json | driverlens --html-report report.html"),
+                "| driverlens --compatibility | driverlens --module-audit --verbose | driverlens --kernel-security | driverlens --security-audit | driverlens --telemetry | driverlens --json | driverlens --save-report report.json | driverlens --html-report report.html"),
     )
     parser.add_argument("--version", action="version", version=f"DriverLens {__version__}")
     parser.add_argument("--doctor", action="store_true", help="run a concise driver health check (default)")
@@ -60,6 +60,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--module-audit", action="store_true", help="audit currently loaded kernel modules, metadata and taint markers (read-only)")
     parser.add_argument("--kernel-security", action="store_true", help="inspect Secure Boot, kernel lockdown, module signature policy and kernel taint (read-only)")
     parser.add_argument("--security-audit", action="store_true", help="run both loaded-module and kernel-security audits (read-only)")
+    parser.add_argument("--telemetry", "--performance-snapshot", dest="telemetry", action="store_true", help="collect a one-time read-only temperature, fan, GPU and network snapshot from sysfs")
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     parser.add_argument("--save-report", metavar="FILE", help="save a local JSON report with owner-only permissions")
     parser.add_argument("--html-report", metavar="FILE", help="save a self-contained HTML report with owner-only permissions")
@@ -73,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     deep_scan = args.deep or args.compatibility
     module_audit = args.module_audit or args.security_audit
     kernel_security = args.kernel_security or args.security_audit
-    report = build_report(deep=deep_scan, module_audit=module_audit, kernel_security=kernel_security)
+    report = build_report(deep=deep_scan, module_audit=module_audit, kernel_security=kernel_security, telemetry=args.telemetry)
 
     if args.save_report:
         try:
