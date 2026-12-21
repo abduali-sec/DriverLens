@@ -39,3 +39,8 @@ The `--kernel-security` and `--security-audit` modes read selected `/proc` and `
 ## Hardware telemetry snapshot
 
 The opt-in `--telemetry` mode reads selected hwmon, DRM and network-interface sysfs attributes. It does not read IP/MAC addresses, SSIDs, packet contents or credentials. It does not write sysfs, change fan speeds, reconfigure networking or run continuously. Sensor labels and readings may identify hardware models or operating conditions; review saved reports before sharing.
+
+
+## Baseline comparison
+
+The `--compare-report` option reads a user-selected DriverLens JSON report as a baseline. Input is limited to 5 MiB and validated before comparison; the file is parsed as data and is never executed. Comparison is local and does not upload either report. Baselines may contain PCI/USB hardware identifiers, device labels, driver names and kernel versions. Keep them private and review them before sharing. Differences are diagnostic indicators, not proof of compromise or a hardware fault.

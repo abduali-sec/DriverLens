@@ -324,7 +324,7 @@ def build_report(
     alias_resolution = "enabled" if deep and shutil.which("modprobe") else ("unavailable" if deep else "not requested")
 
     return {
-        "schema_version": 6, "application": "DriverLens", "version": "0.7.0",
+        "schema_version": 7, "application": "DriverLens", "version": "0.8.0",
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "system": {
             "kernel": kernel_release, "architecture": platform.machine(),
@@ -456,6 +456,24 @@ def render_text(report: dict[str, Any], verbose: bool = False, color: bool = Tru
                 values.append(f"{item['duplex']} duplex")
             lines.append(f"  Network {item['interface']}: " + ", ".join(values))
         for note in telemetry["notes"]:
+            lines.append(f"  i {note}")
+    comparison = report.get("comparison")
+    if comparison:
+        diff_summary = comparison["summary"]
+        lines.extend(["", f"BASELINE COMPARISON — {comparison['status']}"])
+        lines.append(
+            "  Changes: {total_changes} total / PCI +{pci_added} -{pci_removed} "
+            "(identity {pci_identity_changed}, driver {pci_driver_changed}) / "
+            "USB +{usb_added} -{usb_removed} (identity {usb_identity_changed}) / "
+            "USB interfaces +{usb_interface_added} -{usb_interface_removed} "
+            "(driver {usb_interface_driver_changed}) / kernel {kernel_changed}".format(**diff_summary)
+        )
+        if diff_summary.get("modules_added") or diff_summary.get("modules_removed"):
+            lines.append(f"  Loaded modules: +{diff_summary['modules_added']} / -{diff_summary['modules_removed']}")
+        for change in comparison["changes"]:
+            before = f" ({change['before']} → {change['after']})" if change.get("before") is not None or change.get("after") is not None else ""
+            lines.append(f"  - {change['category']} {change['action']}: {change['id']}{before}")
+        for note in comparison["limitations"]:
             lines.append(f"  i {note}")
     if verbose:
         if compatibility and compatibility["devices"]:
@@ -598,6 +616,21 @@ def render_html(report: dict[str, Any]) -> str:
 <h3>Fans</h3><table><thead><tr><th>Source</th><th>Sensor</th><th>Reading</th></tr></thead><tbody>{fan_rows}</tbody></table>
 <h3>GPUs</h3><table><thead><tr><th>Device</th><th>Vendor:Device</th><th>Driver</th><th>Load %</th><th>VRAM used / total (bytes)</th></tr></thead><tbody>{gpu_rows}</tbody></table>
 <h3>Network interfaces</h3><table><thead><tr><th>Interface</th><th>State</th><th>Carrier</th><th>Speed Mbps</th><th>Duplex</th></tr></thead><tbody>{network_rows}</tbody></table><ul>{tele_notes}</ul></section>'''
+    comparison = report.get("comparison")
+    comparison_section = ""
+    if comparison:
+        diff_summary = comparison.get("summary", {})
+        change_rows = "".join(
+            "<tr>" + "".join(f"<td>{esc(value)}</td>" for value in (
+                item.get("category"), item.get("action"), item.get("id"),
+                item.get("before") or "—", item.get("after") or "—",
+            )) + "</tr>" for item in comparison.get("changes", [])
+        ) or '<tr><td colspan="5">No inventory or driver changes detected</td></tr>'
+        limitations = "".join(f"<li>{esc(item)}</li>" for item in comparison.get("limitations", []))
+        comparison_section = f'''<section class="card"><h2>Baseline comparison — {esc(comparison.get("status"))}</h2>
+<p>{diff_summary.get('total_changes', 0)} detected changes · baseline version {esc(comparison.get('baseline_version'))} · captured {esc(comparison.get('baseline_generated_at'))}</p>
+<div class="grid"><div class="metric"><b>{diff_summary.get('pci_added', 0)}/{diff_summary.get('pci_removed', 0)}</b><span>PCI added / removed</span></div><div class="metric"><b>{diff_summary.get('pci_driver_changed', 0)}</b><span>PCI driver changes</span></div><div class="metric"><b>{diff_summary.get('usb_added', 0)}/{diff_summary.get('usb_removed', 0)}</b><span>USB added / removed</span></div><div class="metric"><b>{diff_summary.get('modules_added', 0)}/{diff_summary.get('modules_removed', 0)}</b><span>Modules added / removed</span></div></div>
+<table><thead><tr><th>Area</th><th>Change</th><th>Identifier</th><th>Before</th><th>After</th></tr></thead><tbody>{change_rows}</tbody></table><ul>{limitations}</ul></section>'''
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DriverLens {esc(report['version'])} report</title>
@@ -626,6 +659,7 @@ h1{{margin:0;font-size:28px}}h2{{font-size:17px;margin:0 0 12px}}p,.muted{{color
 {module_audit_section}
 {kernel_security_section}
 {telemetry_section}
+{comparison_section}
 <section class="card"><h2>Warnings</h2><ul>{warning_list}</ul></section>
 <section class="card"><h2>Information</h2><ul>{info_list}</ul></section>
 <footer>Read-only diagnostic report. A missing direct driver binding is not automatically a fault. Review this report before sharing hardware identifiers.</footer>

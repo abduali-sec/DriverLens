@@ -12,6 +12,7 @@ from typing import Any
 
 from . import __version__
 from .core import build_report, render_html, render_text
+from .compare import BaselineError, compare_reports, load_baseline
 
 
 def _atomic_write(text: str, destination: Path) -> None:
@@ -64,6 +65,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     parser.add_argument("--save-report", metavar="FILE", help="save a local JSON report with owner-only permissions")
     parser.add_argument("--html-report", metavar="FILE", help="save a self-contained HTML report with owner-only permissions")
+    parser.add_argument("--compare-report", metavar="BASELINE.json", help="compare current PCI/USB devices and driver bindings with a saved DriverLens JSON report")
+    parser.add_argument("--fail-on-change", action="store_true", help="return exit code 1 when --compare-report detects changes")
     parser.add_argument("--no-color", action="store_true", help="disable terminal colors")
     return parser
 
@@ -74,7 +77,17 @@ def main(argv: list[str] | None = None) -> int:
     deep_scan = args.deep or args.compatibility
     module_audit = args.module_audit or args.security_audit
     kernel_security = args.kernel_security or args.security_audit
+    if args.fail_on_change and not args.compare_report:
+        parser.error("--fail-on-change requires --compare-report")
     report = build_report(deep=deep_scan, module_audit=module_audit, kernel_security=kernel_security, telemetry=args.telemetry)
+
+    if args.compare_report:
+        try:
+            baseline = load_baseline(Path(args.compare_report))
+            report["comparison"] = compare_reports(baseline, report)
+        except BaselineError as exc:
+            print(f"driverlens: invalid baseline report: {exc}", file=sys.stderr)
+            return 2
 
     if args.save_report:
         try:
@@ -103,5 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     if module_audit and report.get("module_audit", {}).get("status") == "WARN":
         return 1
     if kernel_security and report.get("kernel_security", {}).get("status") == "WARN":
+        return 1
+    if args.fail_on_change and report.get("comparison", {}).get("status") == "CHANGED":
         return 1
     return {"OK": 0, "INFO": 0, "WARN": 1, "FAIL": 2}.get(report["summary"]["status"], 2)

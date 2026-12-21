@@ -10,7 +10,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-success)
 ![Mode](https://img.shields.io/badge/mode-read--only-blue)
-![Version](https://img.shields.io/badge/version-0.7.0-informational)
+![Version](https://img.shields.io/badge/version-0.8.0-informational)
 
 [**Download latest release**](https://github.com/abduali-sec/DriverLens/releases/latest) · [Quick install](#quick-install) · [Compatibility analysis](#driver-compatibility-analysis) · [Report a problem](https://github.com/abduali-sec/DriverLens/issues)
 
@@ -26,6 +26,7 @@ DriverLens is a lightweight Linux utility for hardware inventory, driver diagnos
 4. **For an unbound device, does the current kernel's module alias database contain a candidate whose `vermagic` matches the running kernel?**
 5. **Which loadable kernel modules are active, and does sysfs expose out-of-tree or unsigned taint markers?**
 6. **What temperatures, fan speeds, GPU load/VRAM and network-link state does sysfs expose right now?**
+7. **Did the PCI/USB inventory, driver bindings, kernel release or loaded-module set change since a saved baseline?**
 
 DriverLens uses Python's standard library and Linux sysfs. No `pip`, database, daemon, telemetry upload or heavyweight GUI is required. Optional hardware telemetry is a one-time local snapshot, not a background monitor. Normal scans are read-only and do not require root.
 
@@ -51,8 +52,8 @@ sudo dnf install unzip python3
 
 Then on any supported distribution:
 
-1. Download **`DriverLens-0.7.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
-2. Extract it and open a terminal in the extracted `DriverLens-0.7.0` directory.
+1. Download **`DriverLens-0.8.0.zip`** from the [latest GitHub Release](https://github.com/abduali-sec/DriverLens/releases/latest).
+2. Extract it and open a terminal in the extracted `DriverLens-0.8.0` directory.
 3. Install for your current user and launch:
 
 ```bash
@@ -214,6 +215,10 @@ This is a point-in-time reading, not continuous sampling, a benchmark or a fan-c
 | `driverlens --telemetry` | Take a one-time temperature, fan, power, GPU and network snapshot |
 | `driverlens --performance-snapshot` | Alias for `--telemetry` |
 | `driverlens --telemetry --html-report telemetry.html` | Save the telemetry snapshot in offline HTML |
+| `driverlens --compare-report baseline.json` | Compare current PCI/USB inventory and driver bindings with a saved report |
+| `driverlens --compare-report baseline.json --verbose` | Show individual added, removed and changed devices/drivers |
+| `driverlens --compare-report baseline.json --fail-on-change` | Return exit code 1 when inventory or driver changes are found |
+| `driverlens --compare-report baseline.json --html-report drift.html` | Save the comparison as a self-contained HTML report |
 | `driverlens --json` | Print the full basic report as JSON |
 | `driverlens --save-report report.json` | Save a local JSON report with owner-only permissions |
 | `driverlens --html-report report.html` | Save a self-contained HTML report with owner-only permissions |
@@ -233,6 +238,45 @@ driverlens --compatibility --save-report ~/driverlens-report.json \
 ```
 
 Open the HTML file in a browser. It is self-contained and works offline. Saved reports are created with owner-only file permissions (`0600`). Review hardware IDs and product labels before sharing a report.
+
+## Hardware baseline and change comparison
+
+Save a baseline report after a known-good setup:
+
+```bash
+driverlens --save-report ~/driverlens-baseline.json
+```
+
+To include loaded kernel modules in the comparison, enable the module audit for both the baseline and the later scan:
+
+```bash
+driverlens --module-audit --save-report ~/driverlens-baseline-with-modules.json
+driverlens --module-audit --compare-report ~/driverlens-baseline-with-modules.json --verbose
+```
+
+After a kernel update, driver change or hardware reconnect, compare the current inventory with that baseline:
+
+```bash
+driverlens --compare-report ~/driverlens-baseline.json --verbose
+```
+
+To save the current report and an offline HTML comparison:
+
+```bash
+driverlens --compare-report ~/driverlens-baseline.json \
+  --save-report ~/driverlens-current.json \
+  --html-report ~/driverlens-drift.html
+```
+
+For scripts, `--fail-on-change` returns exit code `1` when differences are detected:
+
+```bash
+driverlens --compare-report ~/driverlens-baseline.json --fail-on-change
+```
+
+The comparison identifies PCI/USB devices added or removed, hardware identity changes, PCI and USB-interface driver-binding changes, kernel-release changes and loaded-module additions/removals when both reports include `--module-audit`. Baseline JSON is validated and limited to 5 MiB before parsing. Sensor readings and transient kernel warnings are deliberately excluded because they fluctuate. Device bus paths can change after reboot or reconnection, so review differences in context. A detected change is not proof of a fault or attack.
+
+Saved reports can include hardware IDs, product labels and driver names. Keep baseline files private and review them before sharing.
 
 ## Status meanings
 
@@ -294,11 +338,11 @@ See [SECURITY.md](SECURITY.md) for the security policy.
 
 ## Project status
 
-**0.7.0 — Hardware Telemetry Snapshot.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
+**0.8.0 — Hardware Baseline & Change Comparison.** DriverLens is an early diagnostic aid, not a replacement for distribution support tools, vendor diagnostics or hands-on troubleshooting.
 
 ## License
 
-DriverLens is distributed under the terms of the [MIT License](LICENSE).
+DriverLens is licensed under the MIT License. See [`LICENSE`](LICENSE) for the complete license text.
 
 ---
 

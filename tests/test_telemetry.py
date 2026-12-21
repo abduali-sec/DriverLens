@@ -118,8 +118,8 @@ class TelemetryTests(unittest.TestCase):
         measured = build_report(self.root, proc, kernel_lines=[], modules_root=Path(self.temp.name) / "modules", telemetry=True)
         self.assertIsNone(plain["telemetry"])
         self.assertIsNotNone(measured["telemetry"])
-        self.assertEqual(measured["schema_version"], 6)
-        self.assertEqual(measured["version"], "0.7.0")
+        self.assertEqual(measured["schema_version"], 7)
+        self.assertEqual(measured["version"], "0.8.0")
 
     def test_text_renderer_displays_snapshot_values(self):
         self.write("class/hwmon/hwmon0/name", "coretemp")
@@ -127,7 +127,7 @@ class TelemetryTests(unittest.TestCase):
         self.write("class/hwmon/hwmon0/temp1_label", "Package")
         result = collect_telemetry(self.root)
         report = {
-            "version": "0.7.0", "summary": {"status": "INFO", "pci_bound": 0, "pci_devices": 0,
+            "version": "0.8.0", "summary": {"status": "INFO", "pci_bound": 0, "pci_devices": 0,
             "usb_devices": 0, "usb_interfaces_bound": 0, "usb_interfaces": 0, "loaded_modules": 0,
             "firmware_warnings": 0, "driver_probe_warnings": 0},
             "system": {"distribution": "Linux", "architecture": "x86_64", "kernel": "test", "kernel_modules_directory_found": True},

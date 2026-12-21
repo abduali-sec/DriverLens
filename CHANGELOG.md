@@ -1,6 +1,21 @@
 # Changelog
 
+## 0.8.0 — Hardware Baseline & Change Comparison
+
+- Added `--compare-report` to compare the current hardware/driver inventory with a previously saved DriverLens JSON report.
+- Detects PCI/USB device additions and removals, hardware identity changes, PCI driver and USB interface binding changes, and kernel-release changes.
+- Compares loaded-module additions/removals when both baseline and current reports include `--module-audit`.
+- Added `--fail-on-change` for scripts and automation; returns exit code 1 only when the comparison finds changes.
+- Adds comparison results to terminal, JSON and offline HTML reports; current reports can be saved and reused as future baselines.
+- Validates baseline report structure, accepts older DriverLens report schemas, caps baseline input at 5 MiB and bounds reported change details.
+- Escapes untrusted comparison values in HTML and removes terminal control characters from comparison identifiers/labels.
+- Sensor readings and transient kernel warnings are intentionally excluded from change comparison.
+- Bumps the JSON report schema to version 7.
+- Preserves local, read-only operation. No background watcher, network upload or device mutation is added.
+
 ## 0.7.0 — Hardware Telemetry Snapshot
+
+- Added the MIT License in the repository root and linked it from the README.
 
 - Added opt-in `--telemetry` / `--performance-snapshot` for a one-time local hardware telemetry snapshot.
 - Reads hwmon temperature, fan RPM and power values when exported by the kernel and device driver.
